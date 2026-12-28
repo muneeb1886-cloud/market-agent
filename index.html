@@ -258,4 +258,909 @@
       <label class="sub">Leverage (1x–20x)<br/><input id="mexcLev" type="number" value="3" min="1" max="20" step="1" style="width:100%" /></label>
       <div class="box"><div class="l">Margin Used / Notional</div><div class="v" id="mexcOut">$5.00 / $500</div></div>
     </div>
-    <div class="sub
+    <div class="sub" id="mexcRiskNote" style="margin-top:8px">Illustrative gross estimate only; excludes fees, funding, slippage and liquidation</div>
+    <div class="sub" style="margin-top:8px;color:#fbbf24">Important: this planner is not connected to MEXC and does not know your actual contract specifications, mark price, maintenance margin, liquidation price, fees or funding. Never treat these levels as exchange-verified orders.</div>
+  </div>
+
+  <div class="card">
+    <div class="controls" style="margin-bottom:8px">
+      <b>Futures Scanner (BTC/ETH/BNB/SOL/XRP First, Then Volume)</b>
+      <input id="minVol" type="number" value="1000000" step="500000" style="width:130px" />
+      <select id="maxScan">
+        <option value="30" selected>30</option>
+        <option value="50">50</option>
+        <option value="100">100</option>
+      </select>
+      <label class="sub"><input type="checkbox" id="onlyConfirmed" /> Only ≥7/10</label>
+      <button class="blue" id="scanBtn">Scan Futures</button>
+      <button id="stopBtn">Stop</button>
+      <span class="sub" id="scanStatus">Ready</span>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Priority / Rank</th>
+            <th>Symbol</th>
+            <th>Signal</th>
+            <th>Gate</th>
+            <th>Best TF</th>
+            <th>Review Timer</th>
+            <th>Proof</th>
+            <th>Entry</th>
+            <th>SL (illustrative gross ROE)</th>
+            <th>TP (illustrative gross ROE)</th>
+            <th>RSI</th>
+            <th>24h Vol (M)</th>
+          </tr>
+        </thead>
+        <tbody id="futuresBody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const MAJORS = ['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT'];
+let scanAbort = false;
+let latestRows = [];
+let activeItem = { symbol:'BTCUSDT', tf:'4h', isSpot:false, vol24h:0, validity:null };
+let lastAlertKey = '';
+let scanInFlight = false;
+
+let chart, candleSeries, ema9Series, ema21Series, ema50Series;
+let priceLines = [];
+
+function safeText(id, val){
+  try{
+    const el = document.getElementById(id);
+    if(el) el.textContent = val;
+  }catch(_){}
+}
+
+function getValidityInfo(tf, candleTime=null){
+  const now = Date.now();
+  const duration = ({'5m':300000,'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000})[tf] || 3600000;
+  // Valid only until the next candle boundary; this is a review timer, not a guarantee.
+  const nextBoundary = (Math.floor(now / duration) + 1) * duration;
+  const expiresAt = nextBoundary;
+  const ttlMs = Math.max(0, expiresAt-now);
+  const fmt = ts => new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/London',weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(ts));
+  return {generatedAt:now, expiresAt, ttlHours:ttlMs/3600000, generatedText:fmt(now), expiresText:fmt(expiresAt), candleTime};
+}
+
+function formatRemaining(expiresAt){
+  const diff = Math.max(0, expiresAt - Date.now());
+  const totalMin = Math.floor(diff / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  const s = Math.floor((diff % 60000) / 1000);
+  return `${h}h ${m}m ${s}s left`;
+}
+
+function getMexcConfig(){
+  const bal = Math.max(0, Number(document.getElementById('mexcBal').value) || 10);
+  const usePct = Math.min(100, Math.max(1, Number(document.getElementById('mexcUsePct').value) || 50));
+  const lev = Math.min(20, Math.max(1, Number(document.getElementById('mexcLev').value) || 3));
+  const marginUsed = bal * (usePct / 100);
+  const notional = marginUsed * lev;
+  return {bal,usePct,lev,marginUsed,notional};
+}
+
+function calcMexcSlTp(entry, side, lev){
+  if(!Number.isFinite(entry) || entry<=0) return {sl:null,tp:null,slMove:0,tpMove:0};
+  const safeLev=Math.min(20,Math.max(1,Number(lev)||3));
+  // Linear-contract gross price movement only. Fees, funding, slippage,
+  // maintenance margin and exchange liquidation rules are NOT included.
+  const slMove=0.20/safeLev, tpMove=0.80/safeLev;
+  if(side==='BUY') return {sl:entry*(1-slMove),tp:entry*(1+tpMove),slMove,tpMove};
+  if(side==='SELL') return {sl:entry*(1+slMove),tp:entry*(1-tpMove),slMove,tpMove};
+  return {sl:null,tp:null,slMove,tpMove};
+}
+
+function updateMexcSummary(){
+  const cfg=getMexcConfig();
+  const estLoss=cfg.marginUsed*0.20, estProfit=cfg.marginUsed*0.80;
+  const priceMoveAtSl=(0.20/cfg.lev)*100;
+  safeText('mexcOut',`$${cfg.marginUsed.toFixed(2)} / $${cfg.notional.toFixed(2)}`);
+  safeText('mexcRiskNote',`Illustrative gross estimate only: SL -$${estLoss.toFixed(2)} • TP +$${estProfit.toFixed(2)} • price move to SL ${priceMoveAtSl.toFixed(3)}% at ${cfg.lev}x. Excludes fees, funding, slippage, maintenance margin and liquidation.`);
+}
+
+function computeAtrPct(candles, period=14){
+  if(!Array.isArray(candles)||candles.length<period+1) return null;
+  let sum=0;
+  for(let i=candles.length-period;i<candles.length;i++){
+    const c=candles[i],p=candles[i-1];
+    const tr=Math.max(c.high-c.low,Math.abs(c.high-p.close),Math.abs(c.low-p.close));
+    if(!Number.isFinite(tr)) return null;
+    sum+=tr;
+  }
+  const close=candles[candles.length-1].close;
+  return close>0?(sum/period)/close:null;
+}
+
+function computeQuantStats(candles){
+  const closes = (candles || []).map(c => Number(c.close) || 0).filter(v => v > 0);
+  if(closes.length < 35) return { zScore: NaN, volPct: NaN, macdDelta: NaN };
+  const rets = [];
+  for(let i = 1; i < closes.length; i++) rets.push(Math.log(closes[i] / closes[i - 1]));
+  const tail = rets.slice(-24);
+  const mean = tail.reduce((a,b)=>a+b,0) / Math.max(1, tail.length);
+  const variance = tail.reduce((a,b)=>a+Math.pow(b-mean,2),0) / Math.max(1, tail.length);
+  const std = Math.sqrt(variance) || 1e-6;
+  const zScore = (rets[rets.length - 1] - mean) / std;
+
+  const e12 = emaSeries(candles, 12);
+  const e26 = emaSeries(candles, 26);
+  const line = e12.map((p, i) => p.value - e26[i].value);
+  const k = 2 / 10;
+  const sig = [];
+  let prev = line[0];
+  for(let i = 0; i < line.length; i++){
+    prev = i === 0 ? line[i] : line[i] * k + prev * (1 - k);
+    sig.push(prev);
+  }
+  const hist = line.map((v, i) => v - sig[i]);
+  const macdDelta = (hist[hist.length - 1] || 0) - (hist[hist.length - 2] || 0);
+
+  return {
+    zScore: Number(zScore.toFixed(2)),
+    volPct: Number((std * Math.sqrt(24) * 100).toFixed(2)),
+    macdDelta
+  };
+}
+
+function wilderAtr(candles, period=14){
+  if(!Array.isArray(candles)||candles.length<period+1) return null;
+  const trs=[];
+  for(let i=1;i<candles.length;i++){
+    const c=candles[i],p=candles[i-1];
+    trs.push(Math.max(c.high-c.low,Math.abs(c.high-p.close),Math.abs(c.low-p.close)));
+  }
+  let atr=trs.slice(0,period).reduce((a,b)=>a+b,0)/period;
+  for(let i=period;i<trs.length;i++) atr=((atr*(period-1))+trs[i])/period;
+  return Number.isFinite(atr)?atr:null;
+}
+function adxWilder(candles, period=14){
+  if(!Array.isArray(candles)||candles.length<period*2+2) return null;
+  const tr=[],plus=[],minus=[];
+  for(let i=1;i<candles.length;i++){
+    const c=candles[i],p=candles[i-1],up=c.high-p.high,down=p.low-c.low;
+    tr.push(Math.max(c.high-c.low,Math.abs(c.high-p.close),Math.abs(c.low-p.close)));
+    plus.push(up>down&&up>0?up:0); minus.push(down>up&&down>0?down:0);
+  }
+  let sTR=tr.slice(0,period).reduce((a,b)=>a+b,0),sP=plus.slice(0,period).reduce((a,b)=>a+b,0),sM=minus.slice(0,period).reduce((a,b)=>a+b,0);
+  const dx=[]; let lastP=0,lastM=0;
+  for(let i=period;i<tr.length;i++){
+    if(i>period-1){sTR=sTR-sTR/period+tr[i];sP=sP-sP/period+plus[i];sM=sM-sM/period+minus[i];}
+    const pdi=sTR?100*sP/sTR:0,mdi=sTR?100*sM/sTR:0,den=pdi+mdi;
+    dx.push(den?100*Math.abs(pdi-mdi)/den:0);lastP=pdi;lastM=mdi;
+  }
+  if(dx.length<period) return null;
+  let adx=dx.slice(0,period).reduce((a,b)=>a+b,0)/period;
+  for(let i=period;i<dx.length;i++) adx=((adx*(period-1))+dx[i])/period;
+  return {adx,pdi:lastP,mdi:lastM};
+}
+function bollingerStats(closes, period=20, mult=2){
+  if(!Array.isArray(closes)||closes.length<period) return null;
+  const a=closes.slice(-period),mean=a.reduce((x,y)=>x+y,0)/period;
+  const sd=Math.sqrt(a.reduce((x,y)=>x+(y-mean)**2,0)/period);
+  const upper=mean+mult*sd,lower=mean-mult*sd,last=closes.at(-1);
+  return {middle:mean,upper,lower,pctB:upper===lower?0.5:(last-lower)/(upper-lower),width:mean?((upper-lower)/mean)*100:null};
+}
+function marketStructure(candles){
+  if(!Array.isArray(candles)||candles.length<12) return 'INSUFFICIENT';
+  const c=candles.slice(-40),hi=[],lo=[];
+  for(let i=2;i<c.length-2;i++){
+    if(c[i].high>c[i-1].high&&c[i].high>c[i-2].high&&c[i].high>=c[i+1].high&&c[i].high>=c[i+2].high) hi.push(c[i].high);
+    if(c[i].low<c[i-1].low&&c[i].low<c[i-2].low&&c[i].low<=c[i+1].low&&c[i].low<=c[i+2].low) lo.push(c[i].low);
+  }
+  if(hi.length<2||lo.length<2) return 'RANGE / UNCLEAR';
+  const h1=hi.at(-2),h2=hi.at(-1),l1=lo.at(-2),l2=lo.at(-1);
+  if(h2>h1&&l2>l1) return 'HH / HL';
+  if(h2<h1&&l2<l1) return 'LH / LL';
+  return 'MIXED / RANGE';
+}
+
+function classifyMarketRegime(candles, adx, atrPct, bb){
+  const closes=candles.map(c=>c.close),e20=emaSeries(candles,20),e50=emaSeries(candles,50);
+  const last=closes.at(-1),slope=(e20.at(-1).value-e20.at(-6).value)/Math.max(last,1e-12);
+  if(!Number.isFinite(atrPct)||!adx||!bb) return 'UNKNOWN';
+  if(atrPct>0.035) return 'HIGH VOLATILITY';
+  if(adx.adx<17 && bb.width<4.5) return 'LOW VOL / RANGE';
+  if(adx.adx<20) return 'SIDEWAYS / RANGE';
+  if(last>e50.at(-1).value && e20.at(-1).value>e50.at(-1).value && slope>0) return 'UPTREND';
+  if(last<e50.at(-1).value && e20.at(-1).value<e50.at(-1).value && slope<0) return 'DOWNTREND';
+  return 'TRANSITION / REVERSAL';
+}
+function detailedStructure(candles){
+  const c=candles.slice(-60), highs=[],lows=[];
+  for(let i=2;i<c.length-2;i++){
+    if(c[i].high>c[i-1].high&&c[i].high>c[i-2].high&&c[i].high>=c[i+1].high&&c[i].high>=c[i+2].high) highs.push({price:c[i].high,index:i});
+    if(c[i].low<c[i-1].low&&c[i].low<c[i-2].low&&c[i].low<=c[i+1].low&&c[i].low<=c[i+2].low) lows.push({price:c[i].low,index:i});
+  }
+  const last=c.at(-1),prev=c.at(-2),priorHigh=highs.filter(x=>x.index<c.length-3).at(-1),priorLow=lows.filter(x=>x.index<c.length-3).at(-1);
+  let event='NO BREAK',sweep='NONE';
+  if(priorHigh && last.close>priorHigh.price) event='BOS UP';
+  else if(priorLow && last.close<priorLow.price) event='BOS DOWN';
+  else if(priorHigh && last.high>priorHigh.price && last.close<priorHigh.price) {event='POSSIBLE BEARISH CHoCH';sweep='BUY-SIDE SWEEP';}
+  else if(priorLow && last.low<priorLow.price && last.close>priorLow.price) {event='POSSIBLE BULLISH CHoCH';sweep='SELL-SIDE SWEEP';}
+  else if(priorHigh && prev.close>priorHigh.price && last.close<priorHigh.price) event='FAILED BREAKOUT';
+  else if(priorLow && prev.close<priorLow.price && last.close>priorLow.price) event='FAILED BREAKDOWN';
+  const h=highs.slice(-2),l=lows.slice(-2);
+  let trend='MIXED / RANGE';
+  if(h.length===2&&l.length===2&&h[1].price>h[0].price&&l[1].price>l[0].price) trend='HH / HL';
+  if(h.length===2&&l.length===2&&h[1].price<h[0].price&&l[1].price<l[0].price) trend='LH / LL';
+  return {event,sweep,trend,priorHigh:priorHigh?.price??null,priorLow:priorLow?.price??null};
+}
+function detectCandlePattern(candles){
+  if(candles.length<3) return 'INSUFFICIENT';
+  const c=candles.at(-1),p=candles.at(-2),body=Math.abs(c.close-c.open),range=Math.max(c.high-c.low,1e-12);
+  const upper=c.high-Math.max(c.open,c.close),lower=Math.min(c.open,c.close)-c.low;
+  if(c.close>c.open&&p.close<p.open&&c.close>=p.open&&c.open<=p.close) return 'BULLISH ENGULFING';
+  if(c.close<c.open&&p.close>p.open&&c.open>=p.close&&c.close<=p.open) return 'BEARISH ENGULFING';
+  if(lower>body*2&&upper<body&&c.close>c.open) return 'BULLISH PIN BAR';
+  if(upper>body*2&&lower<body&&c.close<c.open) return 'BEARISH PIN BAR';
+  if(body/range<0.12) return 'DOJI / INDECISION';
+  return 'NO CLEAR PATTERN';
+}
+function computeVwapPosition(candles){
+  const tail=candles.slice(-50);let pv=0,v=0;
+  for(const c of tail){const typical=(c.high+c.low+c.close)/3,vol=Number(c.vol)||0;pv+=typical*vol;v+=vol;}
+  if(v<=0)return null;
+  const vwap=pv/v,last=tail.at(-1).close;
+  return {vwap,position:last>vwap?'ABOVE VWAP':last<vwap?'BELOW VWAP':'AT VWAP'};
+}
+function assessMarketContext(candles){
+  const adx=adxWilder(candles,14),atr=wilderAtr(candles,14),atrPct=atr/candles.at(-1).close;
+  const bb=bollingerStats(candles.map(c=>c.close),20,2),structure=detailedStructure(candles);
+  const vwap=computeVwapPosition(candles),pattern=detectCandlePattern(candles);
+  const regime=classifyMarketRegime(candles,adx,atrPct,bb);
+  return {adx,atr,atrPct,bb,structure,vwap,pattern,regime};
+}
+
+function buildMaxMetrics(res,candles){
+  const closes=candles.map(c=>c.close),last=closes.at(-1),atr=wilderAtr(candles,14),adx=adxWilder(candles,14),bb=bollingerStats(closes,20,2);
+  const e200=candles.length>=200?emaSeries(candles,200).at(-1)?.value??null:null;
+  const structure=marketStructure(candles),quant=computeQuantStats(candles),context=assessMarketContext(candles);
+  const avgVol=candles.slice(-21,-1).reduce((a,c)=>a+c.vol,0)/20,volRatio=avgVol>0?candles.at(-1).vol/avgVol:null;
+  const macdUp=quant.macdDelta>0, longStructure=structure==='HH / HL',shortStructure=structure==='LH / LL';
+  const side=res.rawSide;
+  let score=0,parts=[];
+  const add=(name,ok,weight)=>{if(ok)score+=weight;parts.push(`${name}:${ok?'+'+weight:'0'}`);};
+  const isLong=side==='BUY',isShort=side==='SELL';
+  add('EMA trend',isLong?last>e200&&res.e9.at(-1).value>res.e21.at(-1).value&&res.e21.at(-1).value>res.e50.at(-1).value:isShort?last<e200&&res.e9.at(-1).value<res.e21.at(-1).value&&res.e21.at(-1).value<res.e50.at(-1).value:false,17);
+  add('ADX directional',!!adx&&adx.adx>=18&&(isLong?adx.pdi>adx.mdi:isShort?adx.mdi>adx.pdi:false),13);
+  add('RSI momentum',isLong?res.rsi>=50&&res.rsi<=68:isShort?res.rsi<=50&&res.rsi>=32:false,9);
+  add('MACD momentum',isLong?macdUp:isShort?!macdUp:false,9);
+  add('Structure',isLong?longStructure:isShort?shortStructure:false,13);
+  add('Volume',Number.isFinite(volRatio)&&volRatio>=1.15,8);
+  add('Volatility filter',Number.isFinite(quant.zScore)&&Math.abs(quant.zScore)<=2.5,8);
+  add('HTF alignment',res.aligned,8);
+  add('VWAP side',!!context.vwap&&(isLong?context.vwap.position==='ABOVE VWAP':isShort?context.vwap.position==='BELOW VWAP':false),5);
+  add('Regime fit',isLong?context.regime==='UPTREND':isShort?context.regime==='DOWNTREND':false,5);
+  add('Structure event',isLong?(context.structure.event==='BOS UP'||context.structure.event==='POSSIBLE BULLISH CHoCH'):isShort?(context.structure.event==='BOS DOWN'||context.structure.event==='POSSIBLE BEARISH CHoCH'):false,5);
+  const direction=isLong?'BUY':isShort?'SELL':'WAIT';
+  const sl=atr&&direction!=='WAIT'?(isLong?last-1.5*atr:last+1.5*atr):null;
+  const tp=atr&&direction!=='WAIT'?(isLong?last+3*atr:last-3*atr):null;
+  return {score:Math.min(100,score),direction,atr,adx,bb,e200,structure,quant,volRatio,sl,tp,parts,context};
+}
+function renderMaxMetrics(res){
+  if(!res||!res.max){['maxScore','maxAdx','maxAtr','maxBb','maxEma200','maxStructure','maxTechSl','maxTechTp','maxVolRatio','maxVolatility','maxBias','maxDataQuality','maxAnalysisNote'].forEach(id=>safeText(id,'—'));return;}
+  const m=res.max;
+  safeText('maxScore',`${m.score}/100`);safeText('maxAdx',m.adx?`${m.adx.adx.toFixed(1)} (${m.adx.adx>=25?'strong':'weak'})`:'—');
+  safeText('maxAtr',m.atr?`${(m.atr/res.entry*100).toFixed(2)}%`:'—');safeText('maxBb',m.bb?m.bb.pctB.toFixed(2):'—');
+  safeText('maxEma200',m.e200?fmtPrice(m.e200):'Need 200 bars');safeText('maxStructure',m.structure);safeText('maxTechSl',m.sl?fmtPrice(m.sl):'—');safeText('maxTechTp',m.tp?fmtPrice(m.tp):'—');
+  safeText('maxVolRatio',Number.isFinite(m.volRatio)?`${m.volRatio.toFixed(2)}x`:'—');safeText('maxVolatility',`${m.quant.volPct.toFixed(2)}% (24-bar scaled)`);safeText('maxBias',m.direction);safeText('maxDataQuality','Closed candles');
+  safeText('maxAnalysisNote',`Confluence ${m.score}/100 (not win probability). ${m.parts.join(' • ')}. ATR risk levels use 1.5×ATR stop and 3×ATR target (2R), before fees/slippage.`);
+  const c=m.context||{};
+  safeText('maxRegime',c.regime||'—');safeText('maxStructureEvent',c.structure?.event||'—');
+  safeText('maxLiquidity',c.structure?.sweep||'NONE');safeText('maxPattern',c.pattern||'—');
+  safeText('maxVwap',c.vwap?`${c.vwap.position} (${fmtPrice(c.vwap.vwap)})`:'VOLUME UNAVAILABLE');
+  safeText('maxGate',res.confirmed?'PASS':(res.gateReason||'WAIT'));
+  safeText('maxIntelligenceNote',`Regime ${c.regime||'unknown'} • Structure ${c.structure?.trend||'unknown'} • Event ${c.structure?.event||'none'} • Candle pattern ${c.pattern||'unknown'}. Score is confluence, not probability. No news API is connected; event-risk status is UNKNOWN. Pattern and regime labels are rule-based heuristics, not machine-learning predictions.`);
+}
+
+function maxGuardSignal(res,candles,lev=3){
+  const rsi=Number(res.rsi),atrPct=computeAtrPct(candles,14),slMovePct=(0.20/Math.max(1,lev))*100;
+  const quant=computeQuantStats(candles);
+  res.atrPct=atrPct;res.quant=quant;
+  if(atrPct===null||!Number.isFinite(quant.zScore)||!Number.isFinite(quant.macdDelta)){
+    res.confirmed=false;res.signal='WAIT';res.gateReason='INDICATOR_DATA_MISSING';return res;
+  }
+  const exhausted=(res.rawSide==='BUY'&&rsi>=75)||(res.rawSide==='SELL'&&rsi<=25);
+  // A stop narrower than ordinary market noise is not a viable setup.
+  const noisyForLev=atrPct*100>slMovePct*2.5;
+  const macdOpposes=(res.rawSide==='BUY'&&quant.macdDelta<0)||(res.rawSide==='SELL'&&quant.macdDelta>0);
+  if(exhausted&&res.confirmed){res.confirmed=false;res.signal='WAIT';res.gateReason='EXHAUSTED';}
+  else if(noisyForLev&&res.confirmed){res.confirmed=false;res.signal='WAIT';res.gateReason='STOP_WITHIN_MARKET_NOISE';}
+  else if(macdOpposes&&res.proofNum<9){res.confirmed=false;res.signal='WAIT';res.gateReason='MACD_OPPOSES';}
+  else res.gateReason=res.confirmed?'CONFIRMED':'STANDARD';
+  return res;
+}
+
+async function fetchJsonSafe(url, timeoutMs = 8000){
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), timeoutMs);
+  try{
+    const res = await fetch(url, { signal: ctrl.signal });
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+async function fetchFundingMap(){
+  try{
+    const list = await fetchJsonSafe('https://fapi.binance.com/fapi/v1/premiumIndex');
+    const map = {};
+    if(Array.isArray(list)){
+      for(const item of list){
+        map[item.symbol] = Number(item.lastFundingRate) || 0;
+      }
+    }
+    return map;
+  }catch(_){
+    return {};
+  }
+}
+
+async function fetchTakerRatio(symbol, period='1h'){
+  const url=`https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}&limit=1`;
+  const rows=await fetchJsonSafe(url,6000);
+  const latest=Array.isArray(rows)?rows[rows.length-1]:null;
+  const val=Number(latest?.buySellRatio);
+  if(!Number.isFinite(val)||val<=0) throw new Error('Taker ratio unavailable');
+  return val;
+}
+
+function applySqueezeGuard(res, fundingRate, takerRatio){
+  if(!Number.isFinite(fundingRate)||!Number.isFinite(takerRatio)||takerRatio<=0){
+    res.confirmed=false; res.signal='WAIT'; res.gateReason='DERIVATIVES_DATA_MISSING';
+    res.fundingRate=null; res.takerRatio=null; return res;
+  }
+  res.fundingRate=fundingRate; res.takerRatio=takerRatio;
+  const crowdedLongs=fundingRate>=0.0005, crowdedShorts=fundingRate<=-0.0005;
+  const shortSqueezeRisk=res.rawSide==='SELL'&&crowdedShorts&&takerRatio>1.15;
+  const longSqueezeRisk=res.rawSide==='BUY'&&crowdedLongs&&takerRatio<0.85;
+  if((shortSqueezeRisk||longSqueezeRisk)&&res.confirmed){
+    res.confirmed=false;res.signal='WAIT';res.gateReason=shortSqueezeRisk?'SHORT_SQUEEZE_TRAP':'LONG_SQUEEZE_TRAP';
+  }
+  return res;
+}
+
+async function runWithConcurrency(items, limit, worker){
+  const results = new Array(items.length);
+  let cursor = 0;
+
+  async function next(){
+    while(cursor < items.length){
+      if(scanAbort) return;
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  const runners = Array.from({ length: Math.min(limit, items.length) }, next);
+  await Promise.all(runners);
+  return results;
+}
+
+function initChart(){
+  const el = document.getElementById('mainChart');
+  if(!el || typeof LightweightCharts === 'undefined') return;
+  chart = LightweightCharts.createChart(el, {
+    layout:{ background:{ color:'#0b111b' }, textColor:'#cbd5e1' },
+    grid:{ vertLines:{ color:'#1b2638' }, horzLines:{ color:'#1b2638' } },
+    rightPriceScale:{ borderColor:'#26344a' },
+    timeScale:{ borderColor:'#26344a', timeVisible:true }
+  });
+  candleSeries = chart.addCandlestickSeries({ upColor:'#19c37d', downColor:'#ef4444', borderVisible:false, wickUpColor:'#19c37d', wickDownColor:'#ef4444' });
+  ema9Series = chart.addLineSeries({ color:'#38bdf8', lineWidth:1.5, title:'EMA9' });
+  ema21Series = chart.addLineSeries({ color:'#f59e0b', lineWidth:1.5, title:'EMA21' });
+  ema50Series = chart.addLineSeries({ color:'#a855f7', lineWidth:1.5, title:'EMA50' });
+  if('ResizeObserver' in window) new ResizeObserver(()=>chart.applyOptions({ width:el.clientWidth, height:el.clientHeight })).observe(el);
+  else window.addEventListener('resize',()=>chart.applyOptions({ width:el.clientWidth, height:el.clientHeight }));
+}
+
+function clearPriceLines(){
+  for(const l of priceLines){ try{ candleSeries.removePriceLine(l); }catch(_){} }
+  priceLines = [];
+}
+
+function addLine(price, title, color, style=LightweightCharts.LineStyle.Dashed){
+  if(!Number.isFinite(price) || !candleSeries) return;
+  priceLines.push(candleSeries.createPriceLine({ price, color, lineWidth:2, lineStyle:style, axisLabelVisible:true, title }));
+}
+
+function speak(text){
+  try{
+    if(!document.getElementById('voiceEnabled').checked) return;
+    if(!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.02;
+    window.speechSynthesis.speak(u);
+  }catch(_){}
+}
+
+function fmtPrice(p){
+  if(!Number.isFinite(p)) return '—';
+  if(p >= 1000) return p.toLocaleString(undefined,{maximumFractionDigits:2});
+  if(p >= 1) return p.toFixed(4);
+  return p.toFixed(6);
+}
+
+function emaSeries(candles, period){
+  const k = 2/(period+1);
+  let prev = candles[0].close;
+  return candles.map((c,i)=>{
+    prev = i===0 ? c.close : c.close*k + prev*(1-k);
+    return { time:c.time, value:prev };
+  });
+}
+
+function rsiLast(closes,period=14){
+  if(!Array.isArray(closes)||closes.length<=period) return null;
+  let gain=0,loss=0;
+  for(let i=1;i<=period;i++){
+    const d=closes[i]-closes[i-1]; if(d>=0) gain+=d; else loss-=d;
+  }
+  let avgGain=gain/period,avgLoss=loss/period;
+  // Wilder's smoothing, standard RSI calculation.
+  for(let i=period+1;i<closes.length;i++){
+    const d=closes[i]-closes[i-1],g=Math.max(d,0),l=Math.max(-d,0);
+    avgGain=((avgGain*(period-1))+g)/period;
+    avgLoss=((avgLoss*(period-1))+l)/period;
+  }
+  if(avgLoss===0) return avgGain===0?50:100;
+  const rs=avgGain/avgLoss;
+  return 100-(100/(1+rs));
+}
+
+async function fetchHistoricalKlines(symbol, interval='1h', target=8760){
+  const base='https://fapi.binance.com/fapi/v1/klines';
+  let endTime=Date.now(),all=[];
+  while(all.length<target){
+    const limit=Math.min(1500,target-all.length);
+    const batch=await fetchJsonSafe(`${base}?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}&endTime=${endTime}`,12000);
+    if(!Array.isArray(batch)||!batch.length) break;
+    all=batch.concat(all);
+    const firstTime=Number(batch[0][0]);
+    if(!Number.isFinite(firstTime)||batch.length<limit) break;
+    endTime=firstTime-1;
+    if(all.length>=target) break;
+  }
+  const seen=new Map();
+  for(const k of all) seen.set(Number(k[0]),k);
+  return [...seen.values()].sort((a,b)=>Number(a[0])-Number(b[0])).slice(-target);
+}
+function calculateEmaArray(values,period){
+  if(values.length<period) return [];
+  const k=2/(period+1),out=[];let v=values[0];
+  for(let i=0;i<values.length;i++){v=i===0?values[i]:values[i]*k+v*(1-k);out.push(v);}return out;
+}
+async function runHistoricalBacktest(){
+  const status=document.getElementById('backtestStatus'),result=document.getElementById('backtestResult');
+  const symbol=activeItem.symbol;
+  if(activeItem.isSpot){status.textContent='Backtest requires a Binance USDⓈ-M futures symbol; select a futures coin first.';return;}
+  status.textContent=`Downloading historical 1H candles for ${symbol}...`;result.textContent='';
+  try{
+    const raw=await fetchHistoricalKlines(symbol,'1h',8760);
+    const candles=raw.slice(0,-1).map(k=>({time:Number(k[0]),open:Number(k[1]),high:Number(k[2]),low:Number(k[3]),close:Number(k[4])}));
+    if(candles.length<500) throw new Error('Not enough historical candles');
+    const closes=candles.map(c=>c.close),e9=calculateEmaArray(closes,9),e21=calculateEmaArray(closes,21);
+    const fee=0.0006,slippage=0.0002;let side=0,entry=0,trades=[],equity=1,peak=1,maxDd=0;
+    for(let i=22;i<candles.length-1;i++){
+      const nextSide=e9[i]>e21[i]?1:-1;
+      if(side===0){side=nextSide;entry=candles[i+1].open;continue;}
+      if(nextSide!==side){
+        const exit=candles[i+1].open;
+        const gross=side===1?(exit-entry)/entry:(entry-exit)/entry;
+        const net=gross-2*(fee+slippage);
+        trades.push(net);equity*=1+net;peak=Math.max(peak,equity);maxDd=Math.max(maxDd,(peak-equity)/peak);
+        side=nextSide;entry=exit;
+      }
+    }
+    if(!trades.length) throw new Error('No completed trades in selected history');
+    const wins=trades.filter(x=>x>0),losses=trades.filter(x=>x<=0),grossWin=wins.reduce((a,b)=>a+b,0),grossLoss=Math.abs(losses.reduce((a,b)=>a+b,0));
+    const winRate=wins.length/trades.length*100,avg=trades.reduce((a,b)=>a+b,0)/trades.length,pf=grossLoss?grossWin/grossLoss:Infinity;
+    status.textContent=`Completed • ${candles.length.toLocaleString()} closed 1H candles • ${trades.length} closed trades`;
+    result.textContent=`EMA 9/21 baseline only • Win rate ${winRate.toFixed(1)}% • Profit factor ${Number.isFinite(pf)?pf.toFixed(2):'∞'} • Average net trade ${(avg*100).toFixed(3)}% • Net compounded return ${((equity-1)*100).toFixed(2)}% • Max drawdown ${(maxDd*100).toFixed(2)}% • Assumed costs 0.08% per side (fee 0.06% + slippage 0.02%). No funding, liquidation, spread, market impact or contract-specific rules. Historical results do not predict future performance.`;
+  }catch(e){status.textContent=`Backtest unavailable: ${e.message}`;result.textContent='No result generated. Check symbol, network access and Binance public API availability.';}
+}
+
+async function fetchKlines(symbol, interval, limit=140, isSpot=false){
+  const base = isSpot ? 'https://api.binance.com/api/v3/klines' : 'https://fapi.binance.com/fapi/v1/klines';
+  const data = await fetchJsonSafe(`${base}?symbol=${symbol}&interval=${interval}&limit=${limit}`);
+  if(!Array.isArray(data) || data.length < 35) throw new Error('Insufficient klines');
+  return data;
+}
+
+function higherTimeframe(tf){ return ({'5m':'1h','15m':'4h','1h':'4h','4h':'1d'})[tf]||null; }
+
+function analyze(symbol,tf,klines,vol24h=0,htfSignal=null){
+  if(!Array.isArray(klines)||klines.length<60) throw new Error('Insufficient candles for stable indicators');
+  const rawCandles=klines.map(k=>({time:Math.floor(Number(k[0])/1000),open:Number(k[1]),high:Number(k[2]),low:Number(k[3]),close:Number(k[4]),vol:Number(k[5])}));
+  if(rawCandles.some(c=>![c.time,c.open,c.high,c.low,c.close,c.vol].every(Number.isFinite)||c.close<=0||c.high<c.low)) throw new Error('Invalid candle data');
+  // Binance returns the currently forming candle last; exclude it from decisions.
+  const closedCandles=rawCandles.slice(0,-1);
+  if(closedCandles.length<55) throw new Error('Not enough closed candles');
+  const closes=closedCandles.map(c=>c.close),last=closes.at(-1);
+  const e9=emaSeries(closedCandles,9),e21=emaSeries(closedCandles,21),e50=emaSeries(closedCandles,50);
+  const l9=e9.at(-1).value,l21=e21.at(-1).value,l50=e50.at(-1).value;
+  const rVal=rsiLast(closes,14);
+  if(!Number.isFinite(rVal)) throw new Error('RSI unavailable');
+  const recent=closedCandles.slice(-40);
+  const swingHighs=[],swingLows=[];
+  for(let i=2;i<recent.length-2;i++){
+    if(recent[i].high>recent[i-1].high&&recent[i].high>recent[i-2].high&&recent[i].high>=recent[i+1].high&&recent[i].high>=recent[i+2].high) swingHighs.push(recent[i].high);
+    if(recent[i].low<recent[i-1].low&&recent[i].low<recent[i-2].low&&recent[i].low<=recent[i+1].low&&recent[i].low<=recent[i+2].low) swingLows.push(recent[i].low);
+  }
+  const support=swingLows.length?Math.max(...swingLows.filter(x=>x<last).slice(-5)):Math.min(...recent.map(c=>c.low));
+  const resistance=swingHighs.length?Math.min(...swingHighs.filter(x=>x>last).slice(-5)):Math.max(...recent.map(c=>c.high));
+  let bull=0,bear=0;
+  if(l9>l21) bull+=2; else if(l9<l21) bear+=2;
+  if(last>l50) bull+=2; else if(last<l50) bear+=2;
+  if(rVal>52&&rVal<70) bull+=2; else if(rVal<48&&rVal>30) bear+=2;
+  if(last>closes[closes.length-6]) bull+=2; else if(last<closes[closes.length-6]) bear+=2;
+  const volWindow=closedCandles.slice(-21,-1),avgV=volWindow.reduce((a,c)=>a+c.vol,0)/Math.max(1,volWindow.length);
+  if(avgV>0&&closedCandles.at(-1).vol>avgV*1.15){if(bull>bear)bull+=2;else if(bear>bull)bear+=2;}
+  const proofNum=Math.max(bull,bear);
+  let rawSide='WAIT';
+  if(bull>=6&&bull>bear+1)rawSide='BUY'; else if(bear>=6&&bear>bull+1)rawSide='SELL';
+  const aligned=!!htfSignal&&htfSignal===rawSide;
+  const confirmed=proofNum>=7&&aligned&&rawSide!=='WAIT';
+  let signal=confirmed?(proofNum>=8?(rawSide==='BUY'?'STRONG BUY':'STRONG SELL'):rawSide):'WAIT';
+  const {lev}=getMexcConfig(),{sl,tp}=calcMexcSlTp(last,rawSide,lev);
+  const validity=getValidityInfo(tf,closedCandles.at(-1).time);
+  const res={symbol,tf,signal,rawSide,confirmed,aligned,validity,proof:`${proofNum}/10`,proofNum,entry:last,sl,tp,support,resistance,rsi:rVal,vol24h,
+    candles:closedCandles,e9,e21,e50,isMajor:MAJORS.includes(symbol),assetClass:'CRYPTO'};
+  maxGuardSignal(res,closedCandles,lev);
+  const context=assessMarketContext(closedCandles);
+  res.context=context;
+  // Fail closed on a clear counter-trend regime, failed breakout or liquidity sweep against the setup.
+  const counterTrend=(rawSide==='BUY'&&context.regime==='DOWNTREND')||(rawSide==='SELL'&&context.regime==='UPTREND');
+  const adverseSweep=(rawSide==='BUY'&&context.structure.sweep==='BUY-SIDE SWEEP')||(rawSide==='SELL'&&context.structure.sweep==='SELL-SIDE SWEEP');
+  const failedBreak=String(context.structure.event).startsWith('FAILED');
+  if(res.confirmed&&(counterTrend||adverseSweep||failedBreak)){
+    res.confirmed=false;res.signal='WAIT';
+    res.gateReason=counterTrend?'COUNTER_TREND_REGIME':adverseSweep?'ADVERSE_LIQUIDITY_SWEEP':'FAILED_BREAKOUT_FILTER';
+  }
+  res.max=buildMaxMetrics(res,closedCandles);
+  return res;
+}
+
+async function loadCoinOnChart(symbol,tf='4h',isSpot=false,vol24h=0,shouldSpeak=false){
+  const htfTf=higherTimeframe(tf);
+  safeText('bannerTitle',`Loading ${symbol} ${tf.toUpperCase()}...`);
+  try{
+    const [kl,htfKl,fundingMap,takerRatio]=await Promise.all([
+      fetchKlines(symbol,tf,260,isSpot),
+      htfTf?fetchKlines(symbol,htfTf,260,isSpot).catch(()=>null):Promise.resolve(null),
+      isSpot?Promise.resolve(null):fetchFundingMap(),
+      isSpot?Promise.resolve(null):fetchTakerRatio(symbol,tf==='4h'?'4h':'1h').catch(()=>null)
+    ]);
+    if(!htfKl) throw new Error(`Higher timeframe ${htfTf||'not configured'} data unavailable`);
+    const htf=analyze(symbol,htfTf,htfKl,vol24h,null).rawSide;
+    const res=analyze(symbol,tf,kl,vol24h,htf);
+    if(!isSpot){
+      const fr=Number(fundingMap?.[symbol]);
+      applySqueezeGuard(res,Number.isFinite(fr)?fr:null,takerRatio);
+    }
+    activeItem={symbol,tf,isSpot,vol24h,validity:res.validity};
+    mountCryptoTradingView(symbol,tf,isSpot);
+    renderMaxMetrics(res);
+    safeText('kpiSym',symbol);safeText('kpiSub',`${tf} Overlay • ${res.validity.generatedText}${isSpot?' • Spot market':''}`);
+    safeText('chartHeader',`${symbol} — ${tf.toUpperCase()} Chart (EMA 9/21/50 + swing S/R + illustrative risk levels)`);
+    if(candleSeries){
+      candleSeries.setData(res.candles);ema9Series.setData(res.e9);ema21Series.setData(res.e21);ema50Series.setData(res.e50);chart.timeScale().fitContent();clearPriceLines();
+      addLine(res.support,'Support','#60a5fa',LightweightCharts.LineStyle.Dotted);addLine(res.resistance,'Resistance','#fbbf24',LightweightCharts.LineStyle.Dotted);
+    }
+    const banner=document.getElementById('confirmBanner'),badge=document.getElementById('bannerBadge'),leftText=formatRemaining(res.validity.expiresAt),q=res.quant||{};
+    const statsText=` • z=${q.zScore??'—'} • ATR=${res.atrPct===null?'—':(res.atrPct*100).toFixed(2)+'%'}`;
+    const frText=!isSpot?` • FR ${res.fundingRate===null?'missing':(res.fundingRate*100).toFixed(3)+'%'} • Taker ${res.takerRatio===null?'missing':res.takerRatio.toFixed(2)}`:'';
+    if(res.confirmed){
+      addLine(res.entry,'Entry','#e2e8f0',LightweightCharts.LineStyle.Solid);addLine(res.sl,'Est. SL','#ef4444',LightweightCharts.LineStyle.Dashed);addLine(res.tp,'Est. TP','#19c37d',LightweightCharts.LineStyle.Dashed);
+      banner.className='banner '+(res.rawSide==='BUY'?'strong-buy':'strong-sell');badge.className='pill '+(res.rawSide==='BUY'?'buy':'sell');badge.textContent=res.signal;
+      safeText('bannerTitle',`${symbol} (${tf.toUpperCase()}) — CONFIRMED ${res.signal}`);
+      safeText('bannerDetail',`Proof ${res.proof} • MAX score ${res.max.score}/100 (not probability) • RSI ${res.rsi.toFixed(1)} • HTF ${htfTf}: ${htf} • Entry ${fmtPrice(res.entry)} → illustrative ROE SL ${fmtPrice(res.sl)} / TP ${fmtPrice(res.tp)}${statsText}${frText}. ATR-based technical levels are shown separately. Estimates exclude fees/funding/slippage/liquidation. Review by ${res.validity.expiresText} UK.`);
+      safeText('bannerRr',`Illustrative gross ROE ratio 4:1 • ${leftText}`);if(shouldSpeak)speak(`${symbol} ${res.signal}. Confirm the exchange price and risk before trading.`);
+    }else{
+      banner.className='banner wait';badge.className='pill wait';badge.textContent=res.gateReason||'WAIT';
+      safeText('bannerTitle',`${symbol} (${tf.toUpperCase()}) — WAIT / NOT CONFIRMED`);
+      safeText('bannerDetail',`Proof ${res.proof} • RSI ${res.rsi.toFixed(1)} • HTF ${htfTf}: ${htf} • ${res.aligned?'HTF aligned':'HTF not aligned'}${statsText}${frText} • Reason: ${res.gateReason||'confirmation rules not met'}.`);
+      safeText('bannerRr',`No trade recommendation • Review in ${leftText}`);if(shouldSpeak)speak(`${symbol} wait. Confirmation conditions are not met.`);
+    }
+    safeText('lvlEntry',fmtPrice(res.entry));safeText('lvlSl',res.confirmed?fmtPrice(res.sl):'—');safeText('lvlTp',res.confirmed?fmtPrice(res.tp):'—');safeText('lvlSup',res.support);safeText('lvlRes',res.resistance);safeText('lvlTimer',leftText);
+    return res;
+  }catch(e){
+    safeText('bannerTitle',`Unable to analyse ${symbol}: ${e.message}`);safeText('bannerDetail','No signal generated because required market data or higher-timeframe confirmation is unavailable.');
+    return null;
+  }
+}
+
+function updateClockAndAdvisor(){
+  const now = new Date();
+  const uk = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(now);
+  const day = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short'}).format(now);
+  const hr = Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',hour12:false}).format(now));
+  safeText('ukClock', uk);
+
+  if(activeItem && activeItem.validity){
+    const leftText = formatRemaining(activeItem.validity.expiresAt);
+    safeText('lvlTimer', `${activeItem.validity.ttlHours}h (${leftText})`);
+    safeText('bannerRr', `Illustrative gross ROE ratio 4:1 • ${leftText}`);
+  }
+
+  const zonedParts=(tz)=>new Intl.DateTimeFormat('en-GB',{timeZone:tz,hour:'2-digit',minute:'2-digit',hourCycle:'h23',weekday:'short'}).formatToParts(now);
+  const zonedHour=(tz)=>Number(zonedParts(tz).find(x=>x.type==='hour')?.value||0);
+  const zonedMinute=(tz)=>Number(zonedParts(tz).find(x=>x.type==='minute')?.value||0);
+  const zonedDay=(tz)=>zonedParts(tz).find(x=>x.type==='weekday')?.value||'';
+  const isSessionOpen=(tz,start,end)=>{const h=zonedHour(tz),d=zonedDay(tz);return d!=='Sat'&&d!=='Sun'&&h>=start&&h<end;};
+  const londonOpen=isSessionOpen('Europe/London',8,17), nyOpen=isSessionOpen('America/New_York',8,17);
+  let sess='OFF-HOURS / LOW';
+  if(londonOpen&&nyOpen) sess='LONDON / NEW YORK OVERLAP';
+  else if(londonOpen) sess='LONDON SESSION';
+  else if(nyOpen) sess='NEW YORK SESSION';
+  safeText('ukSession',sess);
+  const sessionEl=document.getElementById('ukSessionsLive');
+  if(sessionEl){
+    const zoneNow=(tz)=>new Intl.DateTimeFormat('en-GB',{timeZone:tz,hour:'2-digit',minute:'2-digit',hourCycle:'h23',weekday:'short'}).format(now);
+    const status=(open)=>open?'OPEN':'CLOSED / QUIET';
+    sessionEl.textContent=`Sydney ${zoneNow('Australia/Sydney')} • Tokyo ${zoneNow('Asia/Tokyo')} • London ${zoneNow('Europe/London')} • New York ${zoneNow('America/New_York')} | FX: London ${status(londonOpen)} • New York ${status(nyOpen)}. Each region's daylight-saving time is applied automatically.`;
+  }
+
+  const isWeekend = day === 'Sat' || day === 'Sun';
+  const dayEl = document.getElementById('ukDayAdvice');
+  if(dayEl){
+    dayEl.textContent = isWeekend
+      ? `Today (${day}, UK): Some traditional markets may be closed or have reduced liquidity; crypto trades continuously.`
+      : `Today (${day}, UK): Active trading day. London/NY overlap is often active, but liquidity and volatility vary by instrument and news.`;
+  }
+
+  const topConf = latestRows.find(r=>r.confirmed);
+  const londonHour=zonedHour('Europe/London'), nyHour=zonedHour('America/New_York');
+  const sessionCode=londonOpen&&nyOpen?'OVERLAP':londonOpen?'LONDON':nyOpen?'NEW_YORK':'OFF';
+  const winKey=`${day}-${sessionCode}`;
+  const autoEl=document.getElementById('ukAutoPick');
+  if(topConf&&autoEl){
+    autoEl.textContent=`Session Callout (${winKey}): Top confirmed crypto setup ${topConf.symbol} — ${topConf.signal} (illustrative SL ${fmtPrice(topConf.sl)}, TP ${fmtPrice(topConf.tp)}, review ~${topConf.validity.ttlHours.toFixed(2)}h).`;
+    const sessionStart=(londonHour===8&&zonedMinute('Europe/London')===0)||(nyHour===8&&zonedMinute('America/New_York')===0);
+    if(document.getElementById('autoSessionAlert').checked&&sessionStart&&lastAlertKey!==winKey){
+      lastAlertKey=winKey;
+      speak(`Trading session alert. ${topConf.symbol} ${topConf.signal}. Stop loss ${fmtPrice(topConf.sl)}. Take profit ${fmtPrice(topConf.tp)}.`);
+    }
+  }
+}
+
+async function scanFutures(){
+  if(scanInFlight) return;
+  scanInFlight = true;
+  scanAbort = false;
+  const minVol = Number(document.getElementById('minVol').value) || 0;
+  const maxScan = Number(document.getElementById('maxScan').value) || 50;
+  const onlyConf = document.getElementById('onlyConfirmed').checked;
+  const statusEl = document.getElementById('scanStatus');
+  const tbody = document.getElementById('futuresBody');
+
+  statusEl.textContent = 'Fetching tickers & funding...';
+  tbody.innerHTML = '';
+
+  try{
+    const [tickers, fundingMap] = await Promise.all([
+      fetchJsonSafe('https://fapi.binance.com/fapi/v1/ticker/24hr'),
+      fetchFundingMap()
+    ]);
+
+    const usdt = (Array.isArray(tickers) ? tickers : [])
+      .filter(t => t.symbol && t.symbol.endsWith('USDT') && Number(t.quoteVolume) >= minVol)
+      .sort((a,b)=>Number(b.quoteVolume)-Number(a.quoteVolume))
+      .slice(0, maxScan);
+
+    let completed = 0;
+    const rawResults = await runWithConcurrency(usdt, 3, async (t, idx) => {
+      if(scanAbort) return null;
+      const sym = t.symbol;
+      const vol24h = Number(t.quoteVolume) || 0;
+      statusEl.textContent = `Scanning ${++completed}/${usdt.length} (${sym})...`;
+
+      try{
+        const [k1,k4,kd]=await Promise.all([
+          fetchKlines(sym,'1h',260,false),fetchKlines(sym,'4h',260,false),fetchKlines(sym,'1d',260,false)
+        ]);
+        const r1=analyze(sym,'1h',k1,vol24h,analyze(sym,'4h',k4,vol24h,null).rawSide);
+        const r4=analyze(sym,'4h',k4,vol24h,analyze(sym,'1d',kd,vol24h,null).rawSide);
+        const best=[r1,r4].sort((a,b)=>(Number(b.confirmed)-Number(a.confirmed))||(b.proofNum-a.proofNum))[0];
+        const fundingRate=Number(fundingMap[sym]);
+        let takerRatio=null;
+        try{takerRatio=await fetchTakerRatio(sym,best.tf==='4h'?'4h':'1h');}catch(_){takerRatio=null;}
+        applySqueezeGuard(best,Number.isFinite(fundingRate)?fundingRate:null,takerRatio);
+        return best;
+      }catch(err){
+        return null;
+      }
+    });
+
+    const results=rawResults.filter(Boolean).filter(row=>!onlyConf||row.confirmed).sort((a,b)=>
+      (Number(b.confirmed)-Number(a.confirmed))||(b.proofNum-a.proofNum)||(b.vol24h-a.vol24h)
+    );
+    results.forEach((row,index)=>row.rank=index+1);
+
+    latestRows = results;
+    tbody.innerHTML = results.map((row,idx)=>{
+      const gateLabel = row.confirmed ? 'CONFIRMED' : (row.gateReason || (row.aligned ? 'PARTIAL' : 'HTF_CONFLICT'));
+
+      const expiresShort = row.validity?.expiresText?.split(', ').pop() || row.validity?.expiresText || '—';
+      return `
+        <tr data-idx="${idx}" class="${activeItem.symbol===row.symbol?'selected':''}">
+          <td>${row.isMajor ? '★ MAJOR' : '#'+row.rank}</td>
+          <td><b>${row.symbol}</b></td>
+          <td><span class="pill ${row.rawSide==='BUY'?'buy':row.rawSide==='SELL'?'sell':'wait'}">${row.signal}</span></td>
+          <td>${gateLabel}</td>
+          <td>${row.tf.toUpperCase()}</td>
+          <td>~${row.validity.ttlHours}h (${expiresShort})</td>
+          <td>${row.proof}</td>
+          <td>${fmtPrice(row.entry)}</td>
+          <td style="color:#f87171">${row.confirmed?fmtPrice(row.sl):'—'}</td>
+          <td style="color:#4ade80">${row.confirmed?fmtPrice(row.tp):'—'}</td>
+          <td>${row.rsi.toFixed(1)}</td>
+          <td>${(row.vol24h/1e6).toFixed(1)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('tr').forEach(tr=>{
+      tr.addEventListener('click', ()=>{
+        tbody.querySelectorAll('tr').forEach(x=>x.classList.remove('selected'));
+        tr.classList.add('selected');
+        const row = latestRows[Number(tr.dataset.idx)];
+        switchTab('crypto');
+        loadCoinOnChart(row.symbol, row.tf, false, row.vol24h, true);
+      });
+    });
+
+    updateClockAndAdvisor();
+    statusEl.textContent = scanAbort ? `Stopped: ${results.length} shown` : `Done: ${results.length} shown. Missing/failed symbols are excluded.`;
+  }catch(e){
+    statusEl.textContent = 'Feed error: ' + e.message;
+  } finally {
+    scanInFlight = false;
+  }
+}
+
+async function loadDefaultCrypto(shouldSpeak=false){
+  try{
+    await loadCoinOnChart('BTCUSDT','4h',false,0,shouldSpeak);
+    safeText('marketFeedUpdated', 'Crypto feed: Binance Futures • market widgets: TradingView');
+  }catch{
+    safeText('marketFeedUpdated', 'TradingView widgets load independently of the crypto scanner.');
+  }
+}
+
+function mountTradingViewWidget(hostId, scriptUrl, config, force=false){
+  const host=document.getElementById(hostId);
+  if(!host || (host.dataset.tvMounted==='1' && !force)) return;
+  if(force){host.replaceChildren();host.dataset.tvMounted='0';}
+  const height=Number(host.dataset.tvHeight||420);
+  const wrap=document.createElement('div');
+  wrap.className='tradingview-widget-container';
+  wrap.style.width='100%'; wrap.style.height=height+'px';
+  const target=document.createElement('div');
+  target.className='tradingview-widget-container__widget';
+  target.style.width='100%'; target.style.height='100%';
+  const script=document.createElement('script');
+  script.type='text/javascript'; script.src=scriptUrl; script.async=true;
+  script.onload=()=>safeText('marketFeedUpdated','TradingView widget script loaded • waiting for its market feed to render');
+  script.onerror=()=>{host.dataset.tvMounted='0';safeText('marketFeedUpdated','TradingView widget failed to load • check internet access or symbol availability');};
+  script.text=JSON.stringify(config);
+  wrap.append(target,script);
+  host.replaceChildren(wrap);
+  host.dataset.tvMounted='1';
+}
+function mountCryptoTradingView(symbol,tf,isSpot=false){
+  const clean=String(symbol||'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(!clean.endsWith('USDT')){
+    safeText('cryptoTvChartTitle',`${clean} — TradingView symbol unavailable`);
+    safeText('cryptoTvTechnicalTitle',`${clean} Technical Analysis`);
+    safeText('cryptoTvSymbolLabel','Unsupported symbol format');
+    return;
+  }
+  // Binance spot symbols omit the perpetual suffix; USD-M perpetual contracts use .P.
+  const tvSymbol=`BINANCE:${clean}${isSpot?'':'.P'}`;
+  const intervalMap={'1h':'60','4h':'240','1d':'1D','15m':'15','5m':'5'};
+  const tvInterval=intervalMap[tf]||'240';
+  const taInterval=({'1h':'1h','4h':'4h','1d':'1D','15m':'15m','5m':'5m'})[tf]||'4h';
+  safeText('cryptoTvChartTitle',`${clean}${isSpot?' Spot':' Perpetual'} — Live market chart`);
+  safeText('cryptoTvTechnicalTitle',`${clean} Technical Analysis (${String(tf).toUpperCase()})`);
+  safeText('cryptoTvSymbolLabel',tvSymbol);
+  safeText('cryptoTvIntervalLabel',String(tf).toUpperCase());
+  const chartUrl='https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+  const taUrl='https://s3.tradingview.com/external-embedding/embed-widget-technical-analysis.js';
+  const chartConfig={autosize:true,interval:tvInterval,timezone:'Europe/London',theme:'dark',style:'1',locale:'en',allow_symbol_change:true,calendar:false,studies:['MASimple@tv-basicstudies','RSI@tv-basicstudies','MACD@tv-basicstudies','StochasticRSI@tv-basicstudies'],support_host:'https://www.tradingview.com',symbol:tvSymbol};
+  const taConfig={width:'100%',isTransparent:false,height:'100%',showIntervalTabs:true,displayMode:'single',locale:'en',colorTheme:'dark',interval:taInterval,symbol:tvSymbol};
+  mountTradingViewWidget('cryptoTvChartWidget',chartUrl,chartConfig,true);
+  mountTradingViewWidget('cryptoTvTechnicalWidget',taUrl,taConfig,true);
+  safeText('marketFeedUpdated',`Crypto chart + technical summary requested for ${tvSymbol} • ${String(tf).toUpperCase()}`);
+}
+
+function mountMarketTabWidgets(name){
+  const chartUrl='https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+  const taUrl='https://s3.tradingview.com/external-embedding/embed-widget-technical-analysis.js';
+  const baseChart={autosize:true,interval:'60',timezone:'Europe/London',theme:'dark',style:'1',locale:'en',allow_symbol_change:true,calendar:false,studies:['MASimple@tv-basicstudies','RSI@tv-basicstudies','MACD@tv-basicstudies','StochasticRSI@tv-basicstudies'],support_host:'https://www.tradingview.com'};
+  const taBase={width:'100%',isTransparent:false,height:'100%',showIntervalTabs:true,displayMode:'single',locale:'en',colorTheme:'dark'};
+  if(name==='xauusd'){
+    mountTradingViewWidget('goldChartWidget',chartUrl,{...baseChart,symbol:'OANDA:XAUUSD'});
+    mountTradingViewWidget('goldTechnicalWidget',taUrl,{...taBase,interval:'1h',symbol:'OANDA:XAUUSD'});
+  }else if(name==='forex'){
+    mountTradingViewWidget('forexChartWidget',chartUrl,{...baseChart,symbol:'OANDA:EURUSD'});
+    mountTradingViewWidget('forexTechnicalWidget',taUrl,{...taBase,interval:'1h',symbol:'OANDA:EURUSD'});
+  }else if(name==='oil'){
+    mountTradingViewWidget('oilChartWidget',chartUrl,{...baseChart,symbol:'TVC:USOIL',interval:'240'});
+    mountTradingViewWidget('oilTechnicalWidget',taUrl,{...taBase,interval:'4h',symbol:'TVC:USOIL'});
+  }else if(name==='news'){
+    mountTradingViewWidget('marketNewsWidget','https://s3.tradingview.com/external-embedding/embed-widget-timeline.js',{feedMode:'all_symbols',isTransparent:false,displayMode:'regular',width:'100%',height:'100%',colorTheme:'dark',locale:'en'});
+    mountTradingViewWidget('economicCalendarWidget','https://s3.tradingview.com/external-embedding/embed-widget-events.js',{colorTheme:'dark',isTransparent:false,width:'100%',height:'100%',locale:'en',importanceFilter:'0,1',countryFilter:'us,gb,eu'});
+  }
+  if(['xauusd','forex','oil','news'].includes(name)) safeText('marketFeedUpdated','TradingView widgets requested • quotes refresh according to the provider feed');
+}
+
+function switchTab(name){
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active', b.dataset.tab===name));
+  document.getElementById('chartTabView').style.display = (name==='crypto')?'block':'none';
+  document.getElementById('xauusdView').style.display = (name==='xauusd')?'block':'none';
+  document.getElementById('forexView').style.display = (name==='forex')?'block':'none';
+  document.getElementById('oilView').style.display = (name==='oil')?'block':'none';
+  document.getElementById('newsView').style.display = (name==='news')?'block':'none';
+  document.getElementById('ukView').style.display = (name==='uk')?'block':'none';
+}
+
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click', ()=>{
+  const name = b.dataset.tab;
+  switchTab(name);
+  mountMarketTabWidgets(name);
+  if(name==='crypto') loadDefaultCrypto(true);
+  if(name==='xauusd') speak('Gold XAUUSD TradingView market chart opened.');
+  if(name==='forex') speak('Forex TradingView market chart opened.');
+  if(name==='oil') speak('Crude oil TradingView market chart opened.');
+  if(name==='uk') updateClockAndAdvisor();
+}));
+
+document.getElementById('manualScanBtn').addEventListener('click', ()=>{
+  const raw = document.getElementById('manualSymbol').value.trim().toUpperCase();
+  if(!raw) return;
+  if(!/^[A-Z0-9]{2,20}$/.test(raw)){ safeText('bannerTitle','Enter a valid Binance symbol, e.g. BTC or BTCUSDT.'); return; }
+  const sym = raw.endsWith('USDT') ? raw : raw + 'USDT';
+  const tf = document.getElementById('manualTf').value;
+  switchTab('crypto');
+  loadCoinOnChart(sym, tf, false, 0, true);
+});
+document.getElementById('manualSymbol').addEventListener('keydown', e=>{ if(e.key==='Enter') document.getElementById('manualScanBtn').click(); });
+document.getElementById('refreshChartBtn').addEventListener('click', ()=>loadCoinOnChart(activeItem.symbol, activeItem.tf, activeItem.isSpot, activeItem.vol24h, true));
+document.getElementById('testVoiceBtn').addEventListener('click', ()=>speak('Voice alert ready. Confirmed buy or sell signals with stop loss, take profit, and validity window will be announced.'));
+document.getElementById('scanBtn').addEventListener('click', scanFutures);
+document.getElementById('stopBtn').addEventListener('click', ()=>{ scanAbort=true; });
+
+document.getElementById('runBacktestBtn').addEventListener('click', runHistoricalBacktest);
+document.getElementById('fullScanBtn').addEventListener('click', async ()=>{ await Promise.all([loadDefaultCrypto(false), scanFutures()]); });
+
+['mexcBal','mexcUsePct','mexcLev'].forEach(id=>{
+  document.getElementById(id).addEventListener('input', ()=>{
+    updateMexcSummary();
+  });
+});
+
+initChart();
+if(typeof LightweightCharts==='undefined') safeText('bannerDetail','Chart library unavailable. Check internet access; analysis feeds may still be reachable.');
+updateMexcSummary();
+updateClockAndAdvisor();
+safeText('marketFeedUpdated','TradingView widgets initializing • Binance Futures scanner initializing');
+setInterval(updateClockAndAdvisor, 1000);
+loadDefaultCrypto(false);
+
+scanFutures();
+</script>
+</body>
+</html>
+```[cite: 4]
