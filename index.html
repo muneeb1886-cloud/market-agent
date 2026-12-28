@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Gold, Oil, News & UK Hours — AI Market Agent (Final)</title>
+  <title>Market Agent MAX — Quantitative Dashboard</title>
   <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root{
@@ -34,7 +34,7 @@
     .tab.active{background:var(--good);color:#062116;border-color:var(--good)}
     .search-box{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
     #mainChart{width:100%;height:390px;border:1px solid var(--line);border-radius:8px;background:#0b111b}
-    .levels{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px}
+    .levels{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px}
     .box{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px}
     .box .l{font-size:11px;color:var(--mut)}
     .box .v{font-size:13px;font-weight:700;margin-top:2px}
@@ -51,6 +51,14 @@
     tbody tr.selected{background:#173252;outline:1px solid var(--acc)}
     .news-item{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
     .mexc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
+    .market-strip{background:#0e1724;border:1px solid var(--line);border-radius:9px;padding:7px 10px;margin:0 0 12px;overflow:hidden;min-height:58px}
+    .tv-panel{background:#0e1724;border:1px solid var(--line);border-radius:9px;padding:10px;margin-top:10px;min-width:0}
+    .tv-chart{height:520px;width:100%}.tv-analysis{height:220px;width:100%}.tv-news{height:620px;width:100%}.tv-calendar{height:520px;width:100%}
+    .tv-panel .tradingview-widget-container,.tv-panel .tradingview-widget-container__widget{width:100%;height:100%}
+    .market-status{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0;color:var(--mut);font-size:12px}
+    .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);box-shadow:0 0 8px var(--good);margin-right:5px}
+    .tv-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:10px;align-items:start}
+    @media(max-width:900px){.tv-grid{grid-template-columns:1fr}.tv-chart{height:430px}}
     @media(max-width:960px){.kpis,.levels,.mexc-grid{grid-template-columns:1fr 1fr}.search-box{margin-left:0;width:100%}}
     @media(max-width:560px){.kpis,.levels,.mexc-grid{grid-template-columns:1fr}}
   </style>
@@ -59,8 +67,8 @@
 <div class="wrap">
   <div class="top">
     <div>
-      <h1>Gold, Oil, News & UK Hours — AI Market Agent</h1>
-      <div class="sub">Single Chart Overlay (EMA + S/R + SL/TP) • MEXC 500x ROE Plan (SL -20% / TP +80%) • UK Session Advisor</div>
+      <h1>Market Agent MAX — Quantitative Dashboard</h1>
+      <div class="sub">Quantitative decision support • crypto futures scanner + TradingView market charts for Gold, Oil and Forex • no order execution.</div>
     </div>
     <div class="controls">
       <label class="sub"><input type="checkbox" id="voiceEnabled" checked /> Voice Alert</label>
@@ -76,26 +84,34 @@
         <span class="pill wait" id="bannerBadge">WAITING FOR SELECTION</span>
         <strong id="bannerTitle">Koi coin click ya search karein</strong>
       </div>
-      <div class="sub" id="bannerDetail" style="margin-top:4px">Exact confirmation gate: Proof ≥ 7/10 + 1H/4H alignment + MEXC ROE SL (-20%) / TP (+80%).</div>
+      <div class="sub" id="bannerDetail" style="margin-top:4px">Strict gate: closed candles + higher-timeframe alignment + Wilder RSI + ATR/MACD + derivatives checks + market-regime/structure filters. Scores are not win probabilities; estimates are not exchange orders.</div>
     </div>
-    <div class="sub" id="bannerRr">ROE R:R: 4.00x</div>
+    <div class="sub" id="bannerRr">Illustrative gross ROE ratio 4:1 • Timer: —</div>
+  </div>
+
+  <div class="market-strip">
+    <div class="market-status"><span><span class="live-dot"></span><b>MARKET WIDGETS</b></span><span>TradingView market feed • quotes and update frequency depend on the underlying venue and its data entitlement.</span><span id="marketFeedUpdated">Widget status: loading</span></div>
+    <script type="module" src="https://widgets.tradingview-widget.com/w/en/tv-ticker-tape.js"></script>
+    <tv-ticker-tape symbols="OANDA:XAUUSD,TVC:USOIL,FX:EURUSD,FX:GBPUSD,TVC:DXY,NYMEX:CL1!,BITSTAMP:BTCUSD" direction="horizontal" item-size="compact"></tv-ticker-tape>
   </div>
 
   <div class="kpis">
     <div class="card"><div class="k-lbl">Live UK Time (Europe/London)</div><div class="k-val" id="ukClock">--:--:--</div><div class="sub" id="ukSession">Checking...</div></div>
-    <div class="card"><div class="k-lbl">Gold (PAXG/USDT)</div><div class="k-val" id="goldSig">WAIT</div><div class="sub" id="goldMeta">Loading...</div></div>
-    <div class="card"><div class="k-lbl">Crude Oil (USOIL)</div><div class="k-val" id="oilSig">CHART</div><div class="sub" id="oilMeta">4H TradingView</div></div>
-    <div class="card"><div class="k-lbl">Active Symbol</div><div class="k-val" id="kpiSym">PAXGUSDT</div><div class="sub" id="kpiSub">4H Overlay</div></div>
+    <div class="card"><div class="k-lbl">XAUUSD (Gold reference)</div><div class="k-val" id="goldSig">XAUUSD</div><div class="sub" id="goldMeta">TradingView market chart</div></div>
+    <div class="card"><div class="k-lbl">Crude Oil (USOIL)</div><div class="k-val" id="oilSig">USOIL</div><div class="sub" id="oilMeta">TradingView market chart</div></div>
+    <div class="card"><div class="k-lbl">Active Symbol</div><div class="k-val" id="kpiSym">BTCUSDT</div><div class="sub" id="kpiSub">Crypto Futures Scanner</div></div>
   </div>
 
   <div class="tabs">
-    <button class="tab active" data-tab="gold">Gold</button>
+    <button class="tab active" data-tab="crypto">Crypto Futures</button>
+    <button class="tab" data-tab="xauusd">Gold (XAUUSD)</button>
+    <button class="tab" data-tab="forex">Forex</button>
     <button class="tab" data-tab="oil">Oil</button>
     <button class="tab" data-tab="news">News</button>
     <button class="tab" data-tab="uk">UK Time</button>
 
     <div class="search-box">
-      <input id="manualSymbol" type="text" placeholder="Search coin (e.g. BTC, ETH, SOL, SUI)" style="width:230px" />
+      <input id="manualSymbol" type="text" placeholder="Search coin (e.g. BTC, ETH, SOL, TAO)" style="width:230px" />
       <select id="manualTf">
         <option value="1h">1H</option>
         <option value="4h" selected>4H</option>
@@ -107,480 +123,139 @@
   <div class="card" style="margin-bottom:12px">
     <div id="chartTabView">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-        <b id="chartHeader">PAXGUSDT — 4H Chart (EMA 9/21/50 + S/R + MEXC ROE SL/TP)</b>
+        <b id="chartHeader">BTCUSDT — 4H Chart (EMA 9/21/50 + S/R + risk levels)</b>
         <div class="controls">
           <button id="refreshChartBtn">Refresh Chart</button>
         </div>
       </div>
       <div id="mainChart"></div>
+      <div class="market-status" style="margin-top:12px">
+        <span><span class="live-dot"></span><b>Selected coin — TradingView chart + technical analysis</b></span>
+        <span id="cryptoTvSymbolLabel">BINANCE:BTCUSDT.P</span>
+        <span id="cryptoTvIntervalLabel">4H</span>
+      </div>
+      <div class="tv-grid" style="margin-top:8px">
+        <div class="tv-panel">
+          <b id="cryptoTvChartTitle">BTCUSDT Perpetual — Live market chart</b>
+          <div class="sub" style="margin:5px 0 8px">Interactive TradingView chart. Change interval, add indicators and use drawing tools inside the chart.</div>
+          <div id="cryptoTvChartWidget" class="tv-chart" data-tv-height="520"></div>
+        </div>
+        <div class="tv-panel">
+          <b id="cryptoTvTechnicalTitle">BTCUSDT Technical Analysis</b>
+          <div class="sub" style="margin:5px 0 8px">TradingView summary from moving averages and oscillators for the selected coin and timeframe.</div>
+          <div id="cryptoTvTechnicalWidget" class="tv-analysis" data-tv-height="220"></div>
+          <div class="sub" style="margin-top:8px">TradingView rating is an independent technical summary. The MAX score and signal above are calculated separately from Binance candle data.</div>
+        </div>
+      </div>
       <div class="levels">
         <div class="box"><div class="l">Entry Ref</div><div class="v" id="lvlEntry">—</div></div>
-        <div class="box"><div class="l">Stop Loss (-20% ROE)</div><div class="v" id="lvlSl" style="color:#f87171">—</div></div>
-        <div class="box"><div class="l">Take Profit (+80% ROE)</div><div class="v" id="lvlTp" style="color:#4ade80">—</div></div>
+        <div class="box"><div class="l">Illustrative SL (-20% ROE)</div><div class="v" id="lvlSl" style="color:#f87171">—</div></div>
+        <div class="box"><div class="l">Illustrative TP (+80% ROE)</div><div class="v" id="lvlTp" style="color:#4ade80">—</div></div>
         <div class="box"><div class="l">Support (S)</div><div class="v" id="lvlSup" style="color:#60a5fa">—</div></div>
         <div class="box"><div class="l">Resistance (R)</div><div class="v" id="lvlRes" style="color:#fbbf24">—</div></div>
+        <div class="box"><div class="l">Review Timer</div><div class="v" id="lvlTimer">—</div></div>
+      </div>
+    </div>
+
+    <div id="xauusdView" style="display:none">
+      <b>Gold Spot — XAUUSD</b>
+      <div class="market-status"><span><span class="live-dot"></span>TradingView chart + technical rating</span><span>Symbol: OANDA:XAUUSD</span><span>Intervals: 5m / 15m / 1h / 4h / 1D</span></div>
+      <div class="tv-grid">
+        <div class="tv-panel">
+          <div class="sub" style="margin-bottom:8px">Interactive Gold chart • indicators and drawing tools available inside chart</div>
+          <div id="goldChartWidget" class="tv-chart" data-tv-height="520"></div>
+        </div>
+        <div class="tv-panel">
+          <b>Gold Technical Analysis</b>
+          <div class="sub" style="margin:5px 0 8px">TradingView technical rating (moving averages + oscillators)</div>
+          <div id="goldTechnicalWidget" class="tv-analysis" data-tv-height="220"></div>
+          <div class="sub" style="margin-top:8px">Rating is TradingView's technical summary, not a guaranteed trade signal.</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="forexView" style="display:none">
+      <b>Forex Market — EURUSD</b>
+      <div class="market-status"><span><span class="live-dot"></span>TradingView market chart + technical rating</span><span>Symbol: OANDA:EURUSD</span><span>Other pairs can be selected in the chart.</span></div>
+      <div class="tv-grid">
+        <div class="tv-panel"><div id="forexChartWidget" class="tv-chart" data-tv-height="520"></div></div>
+        <div class="tv-panel"><b>EURUSD Technical Analysis</b><div id="forexTechnicalWidget" class="tv-analysis" data-tv-height="220"></div></div>
       </div>
     </div>
 
     <div id="oilView" style="display:none">
-      <b>Crude Oil (TVC:USOIL) — 4H Chart</b>
-      <div class="sub" style="margin:6px 0">Indicative TradingView widget (no spot API feed).</div>
-      <iframe src="https://s.tradingview.com/widgetembed/?symbol=TVC%3AUSOIL&interval=240&theme=dark&style=1&timezone=Europe%2FLondon" style="width:100%;height:360px;border:0;border-radius:8px"></iframe>
+      <b>Crude Oil — WTI (USOIL)</b>
+      <div class="market-status"><span><span class="live-dot"></span>TradingView market chart + technical rating</span><span>Symbol: TVC:USOIL (provider's WTI CFD reference)</span><span>Futures comparison: NYMEX:CL1!</span></div>
+      <div class="tv-grid">
+        <div class="tv-panel"><div id="oilChartWidget" class="tv-chart" data-tv-height="520"></div></div>
+        <div class="tv-panel"><b>Oil Technical Analysis</b><div id="oilTechnicalWidget" class="tv-analysis" data-tv-height="220"></div><div class="sub" style="margin-top:8px">WTI CFD and NYMEX futures are related but not identical contracts. Check contract, expiry and spread before trading.</div></div>
+      </div>
     </div>
 
     <div id="newsView" style="display:none">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <b>Market News</b>
-        <button id="refreshNewsBtn">Refresh</button>
+      <b>Global Financial News & Economic Calendar</b>
+      <div class="market-status"><span><span class="live-dot"></span>TradingView market news feed</span><span>Global market headlines • economic events in local UK time where supported</span></div>
+      <div class="tv-grid">
+        <div class="tv-panel"><b>Top Market Stories</b><div class="sub" style="margin:5px 0 8px">Financial markets, central banks, commodities, currencies and equities.</div>
+          <div id="marketNewsWidget" class="tv-news" data-tv-height="620"></div>
+        </div>
+        <div class="tv-panel"><b>Economic Calendar</b><div class="sub" style="margin:5px 0 8px">Scheduled macro releases can move Gold, Oil, FX and indices.</div>
+          <div id="economicCalendarWidget" class="tv-calendar" data-tv-height="520"></div>
+        </div>
       </div>
-      <div id="newsList" class="sub">Loading news...</div>
     </div>
 
     <div id="ukView" style="display:none">
-      <b>UK Day & Session Trading Advisor (Europe/London)</b>
+      <b>Live UK Market Clock & Trading Sessions (Europe/London)</b>
       <div id="ukDayAdvice" class="card" style="margin-top:8px;background:var(--panel2)">Checking day...</div>
-      <div id="ukAutoPick" class="card" style="margin-top:8px;background:var(--panel2)">Waiting for top confirmed signal...</div>
+      <div id="ukAutoPick" class="card" style="margin-top:8px;background:var(--panel2)">Waiting for top confirmed crypto setup...</div>
+      <div id="ukSessionsLive" class="card" style="margin-top:8px;background:var(--panel2)">Calculating London, New York, Tokyo and Sydney sessions...</div>
       <div class="sub" style="margin-top:8px">
-        • Best Weekdays: Tue–Thu (cleanest liquidity)<br/>
-        • London/NY Overlap: 13:00–17:00 UK (auto-callout checks top confirmed coin when tab is open)
+        • Weekday/session notes are heuristics, not predictive signals<br/>
+        • Session times adjust automatically for UK daylight-saving changes. Crypto trades 24/7; spot FX and commodity liquidity follows venue hours.
       </div>
     </div>
   </div>
 
+  <div class="card" style="margin-bottom:12px" id="maxAnalysisPanel">
+    <b>MAX Quantitative Analysis</b>
+    <div class="sub" style="margin:5px 0 10px">Directional score is a rules-based confluence score, NOT a probability of winning. It requires sufficient closed-candle data.</div>
+    <div class="levels">
+      <div class="box"><div class="l">Confluence score</div><div class="v" id="maxScore">—</div></div>
+      <div class="box"><div class="l">ADX / Trend strength</div><div class="v" id="maxAdx">—</div></div>
+      <div class="box"><div class="l">ATR(14) %</div><div class="v" id="maxAtr">—</div></div>
+      <div class="box"><div class="l">Bollinger %B</div><div class="v" id="maxBb">—</div></div>
+      <div class="box"><div class="l">EMA 200</div><div class="v" id="maxEma200">—</div></div>
+      <div class="box"><div class="l">Structure / Z-score</div><div class="v" id="maxStructure">—</div></div>
+    </div>
+    <div class="levels">
+      <div class="box"><div class="l">ATR-based technical SL</div><div class="v" id="maxTechSl">—</div></div>
+      <div class="box"><div class="l">ATR-based technical TP (2R)</div><div class="v" id="maxTechTp">—</div></div>
+      <div class="box"><div class="l">Expected volume ratio</div><div class="v" id="maxVolRatio">—</div></div>
+      <div class="box"><div class="l">Statistical volatility</div><div class="v" id="maxVolatility">—</div></div>
+      <div class="box"><div class="l">Directional bias</div><div class="v" id="maxBias">—</div></div>
+      <div class="box"><div class="l">Data quality</div><div class="v" id="maxDataQuality">—</div></div>
+    </div>
+    <div class="sub" id="maxAnalysisNote" style="margin-top:8px">Select a crypto futures symbol to calculate the MAX metrics.</div>
+    <div class="levels" style="margin-top:10px">
+      <div class="box"><div class="l">Market regime</div><div class="v" id="maxRegime">—</div></div>
+      <div class="box"><div class="l">Structure event</div><div class="v" id="maxStructureEvent">—</div></div>
+      <div class="box"><div class="l">Liquidity sweep</div><div class="v" id="maxLiquidity">—</div></div>
+      <div class="box"><div class="l">Candle pattern</div><div class="v" id="maxPattern">—</div></div>
+      <div class="box"><div class="l">VWAP position</div><div class="v" id="maxVwap">—</div></div>
+      <div class="box"><div class="l">Validation gate</div><div class="v" id="maxGate">—</div></div>
+    </div>
+    <div class="sub" id="maxIntelligenceNote" style="margin-top:8px">Advanced market context will appear after closed-candle analysis. No calibrated win probability is shown: this single-file build has no validated out-of-sample signal-history database, no connected macro-news API, and no independent model-training pipeline.</div>
+    <div class="controls" style="margin-top:10px"><button class="blue" id="runBacktestBtn">Run 1H EMA Baseline Backtest</button><span class="sub" id="backtestStatus">Not run. Backtest uses an EMA 9/21 baseline, not the live signal rules.</span></div>
+    <div class="sub" id="backtestResult" style="margin-top:6px">No backtest results yet.</div>
+  </div>
+
   <div class="card" style="margin-bottom:12px">
-    <b>MEXC High-Leverage Planner (Max 500x • SL -20% / TP +80% ROE)</b>
+    <b>MEXC Risk Planner (estimate only — no exchange connection)</b>
     <div class="mexc-grid">
       <label class="sub">Balance (USDT)<br/><input id="mexcBal" type="number" value="10" min="1" step="1" style="width:100%" /></label>
       <label class="sub">Balance Use (%)<br/><input id="mexcUsePct" type="number" value="50" min="5" max="100" step="5" style="width:100%" /></label>
-      <label class="sub">Leverage (1x–500x)<br/><input id="mexcLev" type="number" value="100" min="1" max="500" step="1" style="width:100%" /></label>
+      <label class="sub">Leverage (1x–20x)<br/><input id="mexcLev" type="number" value="3" min="1" max="20" step="1" style="width:100%" /></label>
       <div class="box"><div class="l">Margin Used / Notional</div><div class="v" id="mexcOut">$5.00 / $500</div></div>
     </div>
-    <div class="sub" id="mexcRiskNote" style="margin-top:8px">Est. SL Loss (-20% ROE): -$1.00 • Est. TP Profit (+80% ROE): +$4.00 • Note: At 500x, 0.04% move = -20% ROE (high liquidation risk).</div>
-  </div>
-
-  <div class="card">
-    <div class="controls" style="margin-bottom:8px">
-      <b>Futures Scanner (BTC/ETH/BNB/SOL/XRP First, Then Volume)</b>
-      <input id="minVol" type="number" value="1000000" step="500000" style="width:130px" />
-      <select id="maxScan">
-        <option value="30">30</option>
-        <option value="50" selected>50</option>
-        <option value="100">100</option>
-      </select>
-      <label class="sub"><input type="checkbox" id="onlyConfirmed" /> Only ≥7/10</label>
-      <button class="blue" id="scanBtn">Scan Futures</button>
-      <button id="stopBtn">Stop</button>
-      <span class="sub" id="scanStatus">Ready</span>
-    </div>
-    <div class="tbl-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Priority / Rank</th>
-            <th>Symbol</th>
-            <th>Signal</th>
-            <th>Gate</th>
-            <th>Best TF</th>
-            <th>Proof</th>
-            <th>Entry</th>
-            <th>SL (-20% ROE)</th>
-            <th>TP (+80% ROE)</th>
-            <th>RSI</th>
-            <th>24h Vol (M)</th>
-          </tr>
-        </thead>
-        <tbody id="futuresBody"></tbody>
-      </table>
-    </div>
-  </div>
-</div>
-
-<script>
-const MAJORS = ['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT'];
-let scanAbort = false;
-let latestRows = [];
-let activeItem = { symbol:'PAXGUSDT', tf:'4h', isSpot:true, vol24h:0 };
-let lastAlertKey = '';
-
-let chart, candleSeries, ema9Series, ema21Series, ema50Series;
-let priceLines = [];
-
-function getMexcConfig(){
-  const bal = Math.max(0, Number(document.getElementById('mexcBal').value) || 10);
-  const usePct = Math.min(100, Math.max(1, Number(document.getElementById('mexcUsePct').value) || 50));
-  const lev = Math.min(500, Math.max(1, Number(document.getElementById('mexcLev').value) || 100));
-  const marginUsed = bal * (usePct / 100);
-  const notional = marginUsed * lev;
-  return { bal, usePct, lev, marginUsed, notional };
-}
-
-function calcMexcSlTp(entry, side, lev){
-  const safeLev = Math.min(500, Math.max(1, Number(lev) || 100));
-  const slMove = 0.20 / safeLev; // -20% ROE
-  const tpMove = 0.80 / safeLev; // +80% ROE
-  if(side === 'BUY'){
-    return { sl: entry * (1 - slMove), tp: entry * (1 + tpMove), slMove, tpMove };
-  }
-  if(side === 'SELL'){
-    return { sl: entry * (1 + slMove), tp: entry * (1 - tpMove), slMove, tpMove };
-  }
-  return { sl: null, tp: null, slMove, tpMove };
-}
-
-function updateMexcSummary(){
-  const cfg = getMexcConfig();
-  const estLoss = cfg.marginUsed * 0.20;
-  const estProfit = cfg.marginUsed * 0.80;
-  const priceMoveAtSl = (0.20 / cfg.lev) * 100;
-  document.getElementById('mexcOut').textContent = `$${cfg.marginUsed.toFixed(2)} / $${cfg.notional.toFixed(0)}`;
-  document.getElementById('mexcRiskNote').textContent =
-    `Est. SL Loss (-20% ROE): -$${estLoss.toFixed(2)} • Est. TP Profit (+80% ROE): +$${estProfit.toFixed(2)} • Price move to SL at ${cfg.lev}x: ${priceMoveAtSl.toFixed(3)}%`;
-}
-
-function initChart(){
-  const el = document.getElementById('mainChart');
-  chart = LightweightCharts.createChart(el, {
-    layout:{ background:{ color:'#0b111b' }, textColor:'#cbd5e1' },
-    grid:{ vertLines:{ color:'#1b2638' }, horzLines:{ color:'#1b2638' } },
-    rightPriceScale:{ borderColor:'#26344a' },
-    timeScale:{ borderColor:'#26344a', timeVisible:true }
-  });
-  candleSeries = chart.addCandlestickSeries({ upColor:'#19c37d', downColor:'#ef4444', borderVisible:false, wickUpColor:'#19c37d', wickDownColor:'#ef4444' });
-  ema9Series = chart.addLineSeries({ color:'#38bdf8', lineWidth:1.5, title:'EMA9' });
-  ema21Series = chart.addLineSeries({ color:'#f59e0b', lineWidth:1.5, title:'EMA21' });
-  ema50Series = chart.addLineSeries({ color:'#a855f7', lineWidth:1.5, title:'EMA50' });
-  new ResizeObserver(()=>chart.applyOptions({ width:el.clientWidth, height:el.clientHeight })).observe(el);
-}
-
-function clearPriceLines(){
-  for(const l of priceLines){ try{ candleSeries.removePriceLine(l); }catch{} }
-  priceLines = [];
-}
-
-function addLine(price, title, color, style=LightweightCharts.LineStyle.Dashed){
-  if(!Number.isFinite(price)) return;
-  priceLines.push(candleSeries.createPriceLine({ price, color, lineWidth:2, lineStyle:style, axisLabelVisible:true, title }));
-}
-
-function speak(text){
-  if(!document.getElementById('voiceEnabled').checked) return;
-  if(!('speechSynthesis' in window)) return;
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.02;
-  window.speechSynthesis.speak(u);
-}
-
-function fmtPrice(p){
-  if(!Number.isFinite(p)) return '—';
-  if(p >= 1000) return p.toLocaleString(undefined,{maximumFractionDigits:2});
-  if(p >= 1) return p.toFixed(4);
-  return p.toFixed(6);
-}
-
-function emaSeries(candles, period){
-  const k = 2/(period+1);
-  let prev = candles[0].close;
-  return candles.map((c,i)=>{
-    prev = i===0 ? c.close : c.close*k + prev*(1-k);
-    return { time:c.time, value:prev };
-  });
-}
-
-function rsiLast(closes, period=14){
-  if(closes.length <= period) return 50;
-  let g=0, l=0;
-  for(let i=closes.length-period;i<closes.length;i++){
-    const d = closes[i]-closes[i-1];
-    if(d>=0) g+=d; else l-=d;
-  }
-  if(l===0) return 100;
-  return 100 - (100/(1+((g/period)/Math.max(1e-9,l/period))));
-}
-
-async function fetchKlines(symbol, interval, limit=140, isSpot=false){
-  const base = isSpot ? 'https://api.binance.com/api/v3/klines' : 'https://fapi.binance.com/fapi/v1/klines';
-  const r = await fetch(`${base}?symbol=${symbol}&interval=${interval}&limit=${limit}`);
-  if(!r.ok) throw new Error('HTTP '+r.status);
-  return r.json();
-}
-
-function analyze(symbol, tf, klines, vol24h=0, htfSignal=null){
-  const candles = klines.map(k=>({
-    time: Math.floor(Number(k[0])/1000),
-    open: Number(k[1]), high: Number(k[2]), low: Number(k[3]), close: Number(k[4]), vol: Number(k[5])
-  }));
-  const closes = candles.map(c=>c.close);
-  const last = closes[closes.length-1];
-  const e9 = emaSeries(candles,9), e21 = emaSeries(candles,21), e50 = emaSeries(candles,50);
-  const l9 = e9[e9.length-1].value, l21 = e21[e21.length-1].value, l50 = e50[e50.length-1].value;
-  const rVal = rsiLast(closes,14);
-
-  const recent = candles.slice(-30);
-  const support = Math.min(...recent.map(c=>c.low));
-  const resistance = Math.max(...recent.map(c=>c.high));
-
-  let bull=0, bear=0;
-  if(l9>l21) bull+=2; else bear+=2;
-  if(last>l50) bull+=2; else bear+=2;
-  if(rVal>52 && rVal<78) bull+=2; else if(rVal<48 && rVal>22) bear+=2;
-  if(last>closes[closes.length-6]) bull+=2; else bear+=2;
-  const avgV = candles.slice(-20,-1).reduce((a,b)=>a+b.vol,0)/19;
-  if(candles[candles.length-1].vol > avgV*1.05){ if(bull>=bear) bull+=2; else bear+=2; }
-
-  const proofNum = Math.max(bull, bear);
-  let rawSide = 'WAIT';
-  if(bull >= 6 && bull > bear + 1) rawSide = 'BUY';
-  else if(bear >= 6 && bear > bull + 1) rawSide = 'SELL';
-
-  const aligned = !htfSignal || htfSignal === rawSide;
-  const confirmed = proofNum >= 7 && aligned && rawSide !== 'WAIT';
-  let signal = rawSide;
-  if(confirmed && proofNum >= 8) signal = rawSide === 'BUY' ? 'STRONG BUY' : 'STRONG SELL';
-
-  const { lev } = getMexcConfig();
-  const { sl, tp } = calcMexcSlTp(last, rawSide, lev);
-
-  return {
-    symbol, tf, signal, rawSide, confirmed, aligned,
-    proof:`${proofNum}/10`, proofNum, entry:last, sl, tp,
-    support, resistance, rsi:rVal, vol24h, candles, e9, e21, e50,
-    isMajor:MAJORS.includes(symbol)
-  };
-}
-
-async function loadCoinOnChart(symbol, tf='4h', isSpot=false, vol24h=0, shouldSpeak=false){
-  activeItem = { symbol, tf, isSpot, vol24h };
-  document.getElementById('kpiSym').textContent = symbol;
-  document.getElementById('kpiSub').textContent = `${tf} Overlay`;
-  document.getElementById('chartHeader').textContent = `${symbol} — ${tf.toUpperCase()} Chart (EMA 9/21/50 + S/R + MEXC ROE SL/TP)`;
-
-  try{
-    const [kl, htfKl] = await Promise.all([
-      fetchKlines(symbol, tf, 140, isSpot),
-      fetchKlines(symbol, tf==='4h'?'1h':'4h', 90, isSpot).catch(()=>null)
-    ]);
-    const htf = htfKl ? analyze(symbol, tf==='4h'?'1h':'4h', htfKl).rawSide : null;
-    const res = analyze(symbol, tf, kl, vol24h, htf);
-
-    candleSeries.setData(res.candles);
-    ema9Series.setData(res.e9);
-    ema21Series.setData(res.e21);
-    ema50Series.setData(res.e50);
-    chart.timeScale().fitContent();
-
-    clearPriceLines();
-    addLine(res.support, 'Support', '#60a5fa', LightweightCharts.LineStyle.Dotted);
-    addLine(res.resistance, 'Resistance', '#fbbf24', LightweightCharts.LineStyle.Dotted);
-
-    const banner = document.getElementById('confirmBanner');
-    const badge = document.getElementById('bannerBadge');
-    if(res.confirmed){
-      addLine(res.entry, 'Entry', '#e2e8f0', LightweightCharts.LineStyle.Solid);
-      addLine(res.sl, 'SL (-20% ROE)', '#ef4444', LightweightCharts.LineStyle.Dashed);
-      addLine(res.tp, 'TP (+80% ROE)', '#19c37d', LightweightCharts.LineStyle.Dashed);
-      banner.className = 'banner ' + (res.rawSide==='BUY' ? 'strong-buy' : 'strong-sell');
-      badge.className = 'pill ' + (res.rawSide==='BUY' ? 'buy' : 'sell');
-      badge.textContent = res.signal;
-      document.getElementById('bannerTitle').textContent = `${symbol} (${tf.toUpperCase()}) — CONFIRMED ${res.signal}`;
-      document.getElementById('bannerDetail').textContent = `Proof ${res.proof} • RSI ${res.rsi.toFixed(1)} • Entry ${fmtPrice(res.entry)} → SL ${fmtPrice(res.sl)} / TP ${fmtPrice(res.tp)}`;
-      document.getElementById('bannerRr').textContent = 'ROE R:R: 4.00x';
-      if(shouldSpeak) speak(`${symbol} confirmed ${res.signal}. Stop loss ${fmtPrice(res.sl)}. Take profit ${fmtPrice(res.tp)}.`);
-    } else {
-      banner.className = 'banner wait';
-      badge.className = 'pill wait';
-      badge.textContent = 'WAIT / UNCONFIRMED';
-      document.getElementById('bannerTitle').textContent = `${symbol} (${tf.toUpperCase()}) — Entry/SL/TP Hidden Until Confirmed`;
-      document.getElementById('bannerDetail').textContent = `Proof ${res.proof} • ${res.aligned ? 'HTF Aligned' : 'HTF Conflict'} • RSI ${res.rsi.toFixed(1)}`;
-      document.getElementById('bannerRr').textContent = 'ROE R:R: 4.00x';
-      if(shouldSpeak) speak(`${symbol} is currently wait. Confirmation gate not met.`);
-    }
-
-    document.getElementById('lvlEntry').textContent = fmtPrice(res.entry);
-    document.getElementById('lvlSl').textContent = res.confirmed ? fmtPrice(res.sl) : '—';
-    document.getElementById('lvlTp').textContent = res.confirmed ? fmtPrice(res.tp) : '—';
-    document.getElementById('lvlSup').textContent = fmtPrice(res.support);
-    document.getElementById('lvlRes').textContent = fmtPrice(res.resistance);
-    return res;
-  }catch(e){
-    document.getElementById('bannerTitle').textContent = `Error loading ${symbol}: ${e.message}`;
-  }
-}
-
-function updateClockAndAdvisor(){
-  const now = new Date();
-  const uk = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(now);
-  const day = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short'}).format(now);
-  const hr = Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',hour12:false}).format(now));
-  document.getElementById('ukClock').textContent = uk;
-
-  let sess = 'OFF-HOURS / LOW';
-  if(hr>=13 && hr<17) sess = 'HIGH BUSY (London/NY overlap)';
-  else if(hr>=8 && hr<13) sess = 'LONDON SESSION';
-  else if(hr>=17 && hr<22) sess = 'NEW YORK SESSION';
-  document.getElementById('ukSession').textContent = sess;
-
-  const isWeekend = day === 'Sat' || day === 'Sun';
-  document.getElementById('ukDayAdvice').innerHTML = isWeekend
-    ? `<b>Today (${day}, UK):</b> TradFi/Gold/Oil liquidity is closed or thin — <b>research & watchlist only</b>, avoid aggressive breakouts. Crypto futures run 24/7 but high leverage can liquidate fast.`
-    : `<b>Today (${day}, UK):</b> Active trading day. Best research/execution window is <b>13:00–17:00 UK</b> (London/NY overlap).`;
-
-  const topConf = latestRows.find(r=>r.confirmed);
-  const winKey = `${day}-${hr>=13&&hr<17?'OVERLAP':hr>=8&&hr<13?'LONDON':hr>=17&&hr<22?'NY':'OFF'}`;
-  if(topConf){
-    document.getElementById('ukAutoPick').innerHTML = `<b>Session Callout (${winKey}):</b> Top confirmed setup is <b>${topConf.symbol}</b> — <span class="pill ${topConf.rawSide==='BUY'?'buy':'sell'}">${topConf.signal}</span> (SL ${fmtPrice(topConf.sl)}, TP ${fmtPrice(topConf.tp)}).`;
-    if(document.getElementById('autoSessionAlert').checked && (hr===8||hr===13||hr===17) && lastAlertKey !== winKey){
-      lastAlertKey = winKey;
-      speak(`Session alert. ${topConf.symbol} ${topConf.signal}. Stop loss ${fmtPrice(topConf.sl)}. Take profit ${fmtPrice(topConf.tp)}.`);
-    }
-  }
-}
-
-async function scanFutures(){
-  scanAbort = false;
-  const minVol = Number(document.getElementById('minVol').value) || 0;
-  const maxScan = Number(document.getElementById('maxScan').value) || 50;
-  const onlyConf = document.getElementById('onlyConfirmed').checked;
-  const statusEl = document.getElementById('scanStatus');
-  const tbody = document.getElementById('futuresBody');
-  statusEl.textContent = 'Fetching tickers...';
-  tbody.innerHTML = '';
-
-  try{
-    const r = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
-    const tickers = await r.json();
-    const usdt = tickers
-      .filter(t => t.symbol.endsWith('USDT') && Number(t.quoteVolume) >= minVol)
-      .sort((a,b)=>{
-        const am = MAJORS.includes(a.symbol)?1:0, bm = MAJORS.includes(b.symbol)?1:0;
-        if(am!==bm) return bm-am;
-        return Number(b.quoteVolume) - Number(a.quoteVolume);
-      })
-      .slice(0, maxScan);
-
-    const results = [];
-    for(let i=0;i<usdt.length;i++){
-      if(scanAbort) break;
-      const t = usdt[i];
-      statusEl.textContent = `Scanning ${i+1}/${usdt.length} (${t.symbol})...`;
-      try{
-        const [k1, k4] = await Promise.all([fetchKlines(t.symbol,'1h',90,false), fetchKlines(t.symbol,'4h',90,false)]);
-        const r1 = analyze(t.symbol,'1h',k1,Number(t.quoteVolume));
-        const r4 = analyze(t.symbol,'4h',k4,Number(t.quoteVolume), r1.rawSide);
-        const best = r4.proofNum >= r1.proofNum ? r4 : r1;
-        best.rank = i+1;
-        if(!onlyConf || best.confirmed) results.push(best);
-      }catch{}
-    }
-
-    results.sort((a,b)=>{
-      if(a.isMajor!==b.isMajor) return b.isMajor-a.isMajor;
-      if(b.confirmed!==a.confirmed) return b.confirmed-a.confirmed;
-      if(b.proofNum!==a.proofNum) return b.proofNum-a.proofNum;
-      return b.vol24h-a.vol24h;
-    });
-
-    latestRows = results;
-    tbody.innerHTML = results.map((row,idx)=>`
-      <tr data-idx="${idx}" class="${activeItem.symbol===row.symbol?'selected':''}">
-        <td>${row.isMajor ? '★ MAJOR' : '#'+row.rank}</td>
-        <td><b>${row.symbol}</b></td>
-        <td><span class="pill ${row.rawSide==='BUY'?'buy':row.rawSide==='SELL'?'sell':'wait'}">${row.signal}</span></td>
-        <td>${row.confirmed ? 'CONFIRMED' : (row.aligned ? 'PARTIAL' : 'CONFLICT')}</td>
-        <td>${row.tf.toUpperCase()}</td>
-        <td>${row.proof}</td>
-        <td>${fmtPrice(row.entry)}</td>
-        <td style="color:#f87171">${row.confirmed?fmtPrice(row.sl):'—'}</td>
-        <td style="color:#4ade80">${row.confirmed?fmtPrice(row.tp):'—'}</td>
-        <td>${row.rsi.toFixed(1)}</td>
-        <td>${(row.vol24h/1e6).toFixed(1)}</td>
-      </tr>
-    `).join('');
-
-    tbody.querySelectorAll('tr').forEach(tr=>{
-      tr.addEventListener('click', ()=>{
-        tbody.querySelectorAll('tr').forEach(x=>x.classList.remove('selected'));
-        tr.classList.add('selected');
-        const row = latestRows[Number(tr.dataset.idx)];
-        switchTab('gold');
-        loadCoinOnChart(row.symbol, row.tf, false, row.vol24h, true);
-      });
-    });
-
-    updateClockAndAdvisor();
-    statusEl.textContent = `Done: ${results.length} shown`;
-  }catch(e){
-    statusEl.textContent = 'Feed error: ' + e.message;
-  }
-}
-
-async function loadGold(shouldSpeak=false){
-  try{
-    const kl = await fetchKlines('PAXGUSDT','4h',100,true);
-    const res = analyze('PAXGUSDT','4h',kl,0);
-    document.getElementById('goldSig').textContent = res.signal;
-    document.getElementById('goldMeta').textContent = `$${fmtPrice(res.entry)} • Proof ${res.proof}`;
-    await loadCoinOnChart('PAXGUSDT','4h',true,0,shouldSpeak);
-  }catch{
-    document.getElementById('goldMeta').textContent = 'Feed unavailable';
-  }
-}
-
-async function loadNews(){
-  const el = document.getElementById('newsList');
-  try{
-    const r = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN');
-    const j = await r.json();
-    el.innerHTML = (j.Data||[]).slice(0,8).map(n=>`<div class="news-item"><a href="${n.url}" target="_blank" rel="noopener" style="color:#93c5fd;text-decoration:none">${n.title}</a><div class="sub">${n.source_info?.name||''}</div></div>`).join('');
-  }catch{ el.textContent = 'News feed unavailable right now.'; }
-}
-
-function switchTab(name){
-  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active', b.dataset.tab===name));
-  document.getElementById('chartTabView').style.display = (name==='gold')?'block':'none';
-  document.getElementById('oilView').style.display = (name==='oil')?'block':'none';
-  document.getElementById('newsView').style.display = (name==='news')?'block':'none';
-  document.getElementById('ukView').style.display = (name==='uk')?'block':'none';
-}
-
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click', ()=>{
-  const name = b.dataset.tab;
-  switchTab(name);
-  if(name==='gold') loadGold(true);
-  if(name==='oil') speak('Crude oil 4 hour chart opened.');
-  if(name==='uk') updateClockAndAdvisor();
-}));
-
-document.getElementById('manualScanBtn').addEventListener('click', ()=>{
-  const raw = document.getElementById('manualSymbol').value.trim().toUpperCase();
-  if(!raw) return;
-  const sym = raw.endsWith('USDT') ? raw : raw + 'USDT';
-  const tf = document.getElementById('manualTf').value;
-  switchTab('gold');
-  loadCoinOnChart(sym, tf, false, 0, true);
-});
-document.getElementById('manualSymbol').addEventListener('keydown', e=>{ if(e.key==='Enter') document.getElementById('manualScanBtn').click(); });
-document.getElementById('refreshChartBtn').addEventListener('click', ()=>loadCoinOnChart(activeItem.symbol, activeItem.tf, activeItem.isSpot, activeItem.vol24h, true));
-document.getElementById('testVoiceBtn').addEventListener('click', ()=>speak('Voice alert ready. Confirmed buy or sell signals with stop loss and take profit will be announced.'));
-document.getElementById('scanBtn').addEventListener('click', scanFutures);
-document.getElementById('stopBtn').addEventListener('click', ()=>{ scanAbort=true; });
-document.getElementById('refreshNewsBtn').addEventListener('click', loadNews);
-document.getElementById('fullScanBtn').addEventListener('click', async ()=>{ await Promise.all([loadGold(false), loadNews(), scanFutures()]); });
-
-['mexcBal','mexcUsePct','mexcLev'].forEach(id=>{
-  document.getElementById(id).addEventListener('input', ()=>{
-    updateMexcSummary();
-    if(latestRows.length) scanFutures();
-  });
-});
-
-initChart();
-updateMexcSummary();
-updateClockAndAdvisor();
-setInterval(updateClockAndAdvisor, 1000);
-loadGold(false);
-loadNews();
-scanFutures();
-</script>
-</body>
-</html>
+    <div class="sub
